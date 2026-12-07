@@ -43,8 +43,9 @@ jobs:
       - name: Download latest nokymac release
         run: |
           curl -fsSL "https://github.com/nokyma-lang/nokyma/releases/latest/download/nokymac-linux-x86_64.tar.gz" -o /tmp/nokymac.tar.gz
-          tar -xzf /tmp/nokymac.tar.gz -C /usr/local/bin nokymac
-          chmod +x /usr/local/bin/nokymac
+          mkdir -p /tmp/nokyma-pkg
+          tar -xzf /tmp/nokymac.tar.gz -C /tmp/nokyma-pkg
+          sudo install -m 0755 /tmp/nokyma-pkg/nokymac /usr/local/bin/nokymac
           nokymac version --json
 
       - name: Validate multi-stage PetShop configurations (dev, staging, prod)
