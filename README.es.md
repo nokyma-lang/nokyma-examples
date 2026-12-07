@@ -1,5 +1,7 @@
 <p align="right"><a href="README.md">English</a> | <strong>Español</strong></p>
 
+<p align="center"><img src="assets/logo.jpeg" alt="Nokyma — The LLM-Native Language" width="180" /></p>
+
 # Ejemplos Oficiales de Nokyma (`nokyma-examples`)
 
 Aplicaciones de producción escritas en **Nokyma (`.nk`)** que consumen los binarios publicados de `nokymac` desde [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma/releases) exactamente igual que un equipo externo.
