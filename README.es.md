@@ -1,0 +1,35 @@
+<p align="right"><a href="README.md">English</a> | <strong>Español</strong></p>
+
+# Ejemplos Oficiales de Nokyma (`nokyma-examples`)
+
+Aplicaciones de producción escritas en **Nokyma (`.nk`)** que consumen los binarios publicados de `nokymac` desde [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma/releases) exactamente igual que un equipo externo.
+
+## Aplicaciones Incluidas
+
+| Ejemplo | Aspectos Destacados |
+| :--- | :--- |
+| [**`pet_shop/`**](pet_shop/) | API REST CQRS completa con PostgreSQL 16 (`unique PgTx` + auto-ROLLBACK), Transactional Outbox, proyecciones de lectura en MongoDB 7, `ConfigCap` multi-entorno (`dev`/`staging`/`prod`), cotización multi-divisa ISO 4217 `/quote` y errores localizados en 8 idiomas vía `Accept-Language`. |
+| [**`signed_packages/`**](signed_packages/) | Seguridad *supply-chain* con firmas Ed25519 (RFC 8032) ancladas al AST y política `nokyma.policy.json` (`allow_caps = ["PURE_COMPUTATION"]`). |
+| [**`aot_benchmarks/`**](aot_benchmarks/) | Benchmarks numéricos y matriciales Perceus cero-copia con compilación nativa AOT (`-O3` SIMD). |
+
+## Inicio Rápido
+
+```bash
+# 1. Levantar PetShop CQRS + PostgreSQL 16 + MongoDB 7 con Docker Compose
+docker compose up -d --build
+
+# 2. O ejecutar directamente con el binario local `nokymac`
+nokymac check-config pet_shop/config prod
+nokymac run pet_shop/e2e_verify.nk
+nokymac pkg verify signed_packages/vendor/pure_pricing/lib.nk --allow-caps PURE_COMPUTATION
+nokymac build --native -o /tmp/fib aot_benchmarks/fib_collatz.nk && /tmp/fib
+```
+
+## Repositorios Relacionados
+
+- [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma) — Compilador core (`nokymac`), 11 crates stdlib, servidor MCP y GitHub Releases.
+- [**`nokyma-lang/nokyma-playground`**](https://github.com/nokyma-lang/nokyma-playground) — Playground Web interactivo en 8 idiomas con UI PetShop Live y Language Lab en sandbox.
+
+## Licencia
+
+Licencia dual **MIT OR Apache-2.0**.

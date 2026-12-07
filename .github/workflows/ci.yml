@@ -1,0 +1,68 @@
+name: CI — Live PG + Mongo CQRS, Signed Packages & Native AOT
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  verify-examples:
+    name: Verify Examples with Released nokymac Binary
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: nokyma
+          POSTGRES_PASSWORD: nokyma_secret_pg_password
+          POSTGRES_DB: petshop
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U nokyma -d petshop"
+          --health-interval=3s
+          --health-timeout=3s
+          --health-retries=15
+
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd="mongosh --quiet --eval 'db.adminCommand(\"ping\").ok'"
+          --health-interval=3s
+          --health-timeout=3s
+          --health-retries=15
+
+    steps:
+      - name: Checkout nokyma-examples
+        uses: actions/checkout@v4
+
+      - name: Download latest nokymac release
+        run: |
+          curl -fsSL "https://github.com/nokyma-lang/nokyma/releases/latest/download/nokymac-linux-x86_64.tar.gz" -o /tmp/nokymac.tar.gz
+          tar -xzf /tmp/nokymac.tar.gz -C /usr/local/bin nokymac
+          chmod +x /usr/local/bin/nokymac
+          nokymac version --json
+
+      - name: Validate multi-stage PetShop configurations (dev, staging, prod)
+        run: |
+          nokymac check-config pet_shop/config dev
+          nokymac check-config pet_shop/config staging
+          nokymac check-config pet_shop/config prod
+
+      - name: Run PetShop CQRS End-to-End verification (PostgreSQL 16 + MongoDB 7)
+        env:
+          PG_ENDPOINT: "127.0.0.1:5432"
+          MONGO_ENDPOINT: "127.0.0.1:27017"
+        run: nokymac run pet_shop/e2e_verify.nk
+
+      - name: Verify Ed25519 Signed Packages & Native AOT (-O3 SIMD)
+        run: |
+          nokymac pkg verify signed_packages/vendor/pure_pricing/lib.nk --allow-caps PURE_COMPUTATION
+          nokymac build --native -o /tmp/cotizador_ci signed_packages/app/main.nk
+          /tmp/cotizador_ci
+          nokymac build --native -o /tmp/fib_ci aot_benchmarks/fib_collatz.nk
+          /tmp/fib_ci
