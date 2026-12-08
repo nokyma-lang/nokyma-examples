@@ -16,7 +16,8 @@ fn main() -> String {
         "NOKYMA_CFG__outbox__auto_relay"
     ])
 
-    let stage = env_get_or(env, "NOKYMA_STAGE", "dev")
+    // Fail-closed por defecto: si no se especifica NOKYMA_STAGE, asume `prod` (exige secretos reales)
+    let stage = env_get_or(env, "NOKYMA_STAGE", "prod")
     let cfg_dir = env_get_or(env, "NOKYMA_CONFIG_DIR", "pet_shop/config")
     let fs_cfg = fs_readonly(fs_sandbox(cfg_dir))
     let cfg = config_load(fs_cfg, env, stage)
