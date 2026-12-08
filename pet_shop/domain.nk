@@ -68,6 +68,15 @@ struct ShutdownAck {
     shutdown: Bool
 }
 
+/// Respuesta de autenticación con JWT HS256 firmado y metadatos de rol (`POST /auth/login`).
+struct LoginResponse {
+    token: String,
+    token_type: String,
+    subject: String,
+    roles: String,
+    expires_in: Int
+}
+
 /// Resultado algebraico (ADT sin excepciones) de cualquier comando de escritura sobre PostgreSQL.
 type CmdResult = CmdOk(Int, Mascota) | CmdDeleted(DeletePetResult) | CmdErr(Int, ApiError)
 

@@ -7,5 +7,7 @@
   "pet_not_found_in_cqrs_view": "Pet não encontrado na visão CQRS MongoDB.",
   "missing_pet_id": "ID do pet ausente na rota.",
   "empty_id": "O ID não pode estar vazio.",
-  "route_not_found": "Rota não encontrada."
+  "route_not_found": "Rota não encontrada.",
+  "invalid_credentials": "E-mail ou senha inválidos.",
+  "forbidden_role": "Proibido: sua função JWT não tem permissão para esta ação."
 }

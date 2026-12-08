@@ -107,11 +107,49 @@ fn atender_peticion_rest(
                 return true
             }
 
+            // 1a. Autenticación pública (`POST /auth/login`) -> emite JWT HS256 para USER o ADMIN
+            if (metodo == "POST") and route_match("/auth/login", ruta) {
+                match json_parse(cuerpo) {
+                    JsonParseResult::JsonInvalid(_motivo) => {
+                        responder_error_i18n(reply, 400, "invalid_json", lang)
+                    },
+                    JsonParseResult::JsonOk(doc) => {
+                        let email = str_trim(jdoc_str_or(doc, "email", ""))
+                        let password = jdoc_str_or(doc, "password", "")
+                        if (email == "user@petshop.local") and (password == "petshop-user-2026") {
+                            let jwt = jwt_sign_hs256(secreto, email, "USER", "pets:read,quotes:read", 3600, clk)
+                            reply |> http_json(200, LoginResponse {
+                                token: jwt,
+                                token_type: "X-Nokyma-Token",
+                                subject: email,
+                                roles: "USER",
+                                expires_in: 3600
+                            })
+                        } else {
+                            if (email == "admin@petshop.local") and (password == "petshop-admin-2026") {
+                                let jwt = jwt_sign_hs256(secreto, email, "ADMIN,WRITER", "pets:read,pets:write,admin:stats", 3600, clk)
+                                reply |> http_json(200, LoginResponse {
+                                    token: jwt,
+                                    token_type: "X-Nokyma-Token",
+                                    subject: email,
+                                    roles: "ADMIN,WRITER",
+                                    expires_in: 3600
+                                })
+                            } else {
+                                responder_error_i18n(reply, 401, "invalid_credentials", lang)
+                            }
+                        }
+                    },
+                }
+                return true
+            }
+
             // 1b. Métricas CQRS en vivo (protegido por JWT HS256 + rol ADMIN)
             if (metodo == "GET") and route_match("/admin/stats", ruta) {
                 let auth_code = verificar_jwt_rbac(token, secreto, clk, "ADMIN")
                 if auth_code != 200 {
-                    responder_error_i18n(reply, auth_code, "unauthorized_token", lang)
+                    let err_key = if auth_code == 403 { "forbidden_role" } else { "unauthorized_token" }
+                    responder_error_i18n(reply, auth_code, err_key, lang)
                     return true
                 }
                 let pg_rows = pg_query_doc(repo_cmd.pg, "SELECT id FROM pets", [])
@@ -195,7 +233,8 @@ fn atender_peticion_rest(
             // 3. Autenticación JWT HS256 + RBAC (`WRITER` o `ADMIN`) para todos los comandos de escritura
             let write_auth = verificar_jwt_rbac(token, secreto, clk, "WRITER")
             if write_auth != 200 {
-                responder_error_i18n(reply, write_auth, "unauthorized_token", lang)
+                let err_key = if write_auth == 403 { "forbidden_role" } else { "unauthorized_token" }
+                responder_error_i18n(reply, write_auth, err_key, lang)
                 return true
             }
 

@@ -7,5 +7,7 @@
   "pet_not_found_in_cqrs_view": "Haustier in der MongoDB-CQRS-Ansicht nicht gefunden.",
   "missing_pet_id": "Haustier-ID fehlt im URL-Pfad.",
   "empty_id": "Die ID darf nicht leer sein.",
-  "route_not_found": "Route nicht gefunden."
+  "route_not_found": "Route nicht gefunden.",
+  "invalid_credentials": "Ungültige E-Mail-Adresse oder falsches Passwort.",
+  "forbidden_role": "Verboten: Ihre JWT-Rolle hat keine Berechtigung für diese Aktion."
 }

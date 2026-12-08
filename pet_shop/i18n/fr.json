@@ -7,5 +7,7 @@
   "pet_not_found_in_cqrs_view": "Animal introuvable dans la vue CQRS MongoDB.",
   "missing_pet_id": "Identifiant d'animal manquant dans l'URL.",
   "empty_id": "L'identifiant ne peut pas être vide.",
-  "route_not_found": "Route introuvable."
+  "route_not_found": "Route introuvable.",
+  "invalid_credentials": "E-mail ou mot de passe invalide.",
+  "forbidden_role": "Interdit : votre rôle JWT ne dispose pas des droits pour cette action."
 }
