@@ -4,7 +4,7 @@
 
 # Ejemplos Oficiales de Nokyma (`nokyma-examples`)
 
-Aplicaciones de producción escritas en **Nokyma (`.nk`)** que consumen los binarios publicados de `nokymac` desde [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma/releases) exactamente igual que un equipo externo.
+Aplicaciones escaparate escritas en **Nokyma (`.nk`)** que consumen binarios fijados de `nokymac` (`v1.1.0`, verificados con SHA-256) desde [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma/releases) exactamente igual que un equipo externo.
 
 ## Aplicaciones Incluidas
 
@@ -29,7 +29,7 @@ nokymac build --native -o /tmp/fib aot_benchmarks/fib_collatz.nk && /tmp/fib
 
 ## Repositorios Relacionados
 
-- [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma) — Compilador core (`nokymac`), 11 crates stdlib, servidor MCP y GitHub Releases.
+- [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma) — Compilador core (`nokymac`), 12 crates en el workspace, servidor MCP y GitHub Releases.
 - [**`nokyma-lang/nokyma-playground`**](https://github.com/nokyma-lang/nokyma-playground) — Playground Web interactivo en 8 idiomas con UI PetShop Live y Language Lab en sandbox.
 
 ## Licencia
