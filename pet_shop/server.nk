@@ -28,6 +28,7 @@ fn main() -> String {
     let mongo_db = config_str(cfg, "mongodb.database")
     let bind_addr = config_str(cfg, "http.bind_addr")
     let auto_relay = config_bool(cfg, "outbox.auto_relay")
+    let batch_size = config_int(cfg, "outbox.batch_size")
 
     // Fail-closed en staging/prod: jamás usar secretos de ejemplo o vacíos fuera de dev
     let raw_pg_pass = env_get_or(env, "PG_PASS", "")
@@ -49,18 +50,19 @@ fn main() -> String {
     let mongo = mongo_connect(net, mongo_ep, mongo_db)
     let _ = init_pg_schema(pg)
 
-    let recuperados = procesar_outbox_batch(pg, mongo)
+    let recuperados = procesar_outbox_batch_sized(pg, mongo, batch_size)
 
     let repo_cmd = RepoPostgresOutbox { pg: pg }
     let vista_qry = VistaMongoPets { mongo: mongo }
+    let clk = clock_system()
     let srv = http_listen(net, bind_addr)
     let addr_real = http_listener_addr(srv)
 
-    print("[PetShop CQRS stage=" + config_stage(cfg) + "] http://" + addr_real + " | PG=" + pg_ep + " | Mongo=" + mongo_ep + " | Recuperados=" + to_string(recuperados))
+    print("[PetShop CQRS stage=" + config_stage(cfg) + "] http://" + addr_real + " | PG=" + pg_ep + " | Mongo=" + mongo_ep + " | Batch=" + to_string(batch_size) + " | Recuperados=" + to_string(recuperados))
 
     let mut activo = true
     while activo {
-        activo = atender_peticion_rest(srv, repo_cmd, vista_qry, secreto, auto_relay)
+        activo = atender_peticion_rest(srv, repo_cmd, vista_qry, secreto, clk, stage, auto_relay, batch_size)
     }
 
     return "PETSHOP_SERVER_STOPPED"

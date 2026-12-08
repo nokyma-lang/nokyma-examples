@@ -17,20 +17,19 @@ impl QueryViewPets for VistaMongoPets {
     }
 }
 
-/// Drena hasta 50 eventos no publicados de `outbox_events` usando `pg_query_doc` + `jdoc_at` en `O(N)`
-/// (cero serialización SQL->texto y cero re-parseo cuadrático) y los proyecta hacia MongoDB `pets_view`.
-/// ```nokyma
-/// fn sincronizar_lectura(pg: PgCap, mongo: MongoCap) -> Int {
-///     return procesar_outbox_batch(pg, mongo)
-/// }
-/// ```
-fn procesar_outbox_batch(pg: PgCap, mongo: MongoCap) -> Int
+/// Drena hasta `batch_size` eventos pendientes de `outbox_events` usando `FOR UPDATE SKIP LOCKED`,
+/// respetando orden causal por `aggregate_id`, propagando fallos de `mongo_delete_one` / `mongo_upsert_doc`
+/// y moviendo eventos venenosos a `outbox_dlq` tras 3 reintentos.
+fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, batch_size: Int) -> Int
+    requires batch_size > 0
     ensures result >= 0
 {
-    let sql_pendientes = "SELECT id, event_type, aggregate_id, payload_json FROM outbox_events WHERE published = FALSE ORDER BY id ASC LIMIT 50"
-    let filas_doc = pg_query_doc(pg, sql_pendientes, [])
+    let mut tx = pg_begin(pg)
+    let sql_pendientes = "SELECT id, event_type, aggregate_id, payload_json, retry_count FROM outbox_events WHERE published = FALSE AND status = 'PENDING' ORDER BY id ASC LIMIT CAST($1 AS INTEGER) FOR UPDATE SKIP LOCKED"
+    let filas_doc = pg_tx_query_doc(tx, sql_pendientes, [to_string(batch_size)])
     let total = jdoc_len(filas_doc)
 
+    let mut failed_aggs: Map[String, String] = map_new()
     let mut idx = 0
     let mut publicados = 0
     while idx < total {
@@ -39,27 +38,52 @@ fn procesar_outbox_batch(pg: PgCap, mongo: MongoCap) -> Int
         let ev_tipo = jdoc_str(evento, "event_type")
         let agg_id = jdoc_str(evento, "aggregate_id")
         let payload = jdoc_str(evento, "payload_json")
+        let retries = jdoc_int(evento, "retry_count")
 
-        let proyectado = if ev_tipo == "PET_UPSERTED" {
-            mongo_upsert_doc(mongo, "pets_view", agg_id, payload)
+        // Orden causal estricto por agregado: si falló un evento previo de `agg_id`, detenemos los siguientes.
+        if map_get_or(failed_aggs, agg_id, "") == "1" {
+            idx = idx + 1
         } else {
-            if ev_tipo == "PET_DELETED" {
-                let _ = mongo_delete_one(mongo, "pets_view", agg_id)
-                true
+            let proyectado = if ev_tipo == "PET_UPSERTED" {
+                mongo_upsert_doc(mongo, "pets_view", agg_id, payload)
             } else {
-                false
+                if ev_tipo == "PET_DELETED" {
+                    mongo_delete_one(mongo, "pets_view", agg_id)
+                } else {
+                    false
+                }
             }
-        }
 
-        if proyectado {
-            let marcados = pg_exec(pg, "UPDATE outbox_events SET published = TRUE WHERE id = CAST($1 AS INTEGER)", [to_string(ev_id)])
-            if marcados > 0 {
+            if proyectado {
+                tx = pg_tx_exec(tx, "UPDATE outbox_events SET published = TRUE, status = 'PUBLISHED' WHERE id = CAST($1 AS INTEGER)", [to_string(ev_id)])
                 publicados = publicados + 1
+            } else {
+                failed_aggs = map_set(failed_aggs, agg_id, "1")
+                let next_retry = retries + 1
+                if next_retry >= 3 {
+                    tx = pg_tx_exec(tx, "UPDATE outbox_events SET status = 'DLQ', retry_count = CAST($2 AS INTEGER) WHERE id = CAST($1 AS INTEGER)", [to_string(ev_id), to_string(next_retry)])
+                    tx = pg_tx_exec(tx, "INSERT INTO outbox_dlq (outbox_event_id, event_type, aggregate_id, payload_json, reason) VALUES (CAST($1 AS INTEGER), $2, $3, $4, $5)", [to_string(ev_id), ev_tipo, agg_id, payload, "projection_failed_after_3_retries"])
+                } else {
+                    tx = pg_tx_exec(tx, "UPDATE outbox_events SET retry_count = CAST($2 AS INTEGER) WHERE id = CAST($1 AS INTEGER)", [to_string(ev_id), to_string(next_retry)])
+                }
             }
+            idx = idx + 1
         }
-
-        idx = idx + 1
     }
 
-    return publicados
+    match pg_commit(tx) {
+        PgCommitResult::Ok(_) => {
+            return publicados
+        },
+        PgCommitResult::Err(_) => {
+            return 0
+        },
+    }
+}
+
+/// Drena hasta 50 eventos pendientes de `outbox_events` (wrapper por defecto).
+fn procesar_outbox_batch(pg: PgCap, mongo: MongoCap) -> Int
+    ensures result >= 0
+{
+    return procesar_outbox_batch_sized(pg, mongo, 50)
 }

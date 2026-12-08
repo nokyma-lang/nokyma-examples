@@ -8,8 +8,8 @@ on:
   workflow_dispatch:
 
 env:
-  NOKYMA_VERSION: "v1.0.1"
-  NOKYMA_SHA256: "f8d48719cfe83bad110ad4c472c35628461643aba83aa7c9a96897e3d2cc1ded"
+  NOKYMA_VERSION: "v1.0.3"
+  NOKYMA_SHA256: "060bfc114e15b2cb6d8eb5f6983b1c6904e6d2ad2940dfb59a30f00c443651c6"
 
 jobs:
   verify-examples:
@@ -85,3 +85,13 @@ jobs:
           /tmp/cotizador_ci
           nokymac build --native -o /tmp/fib_ci aot_benchmarks/fib_collatz.nk
           /tmp/fib_ci
+
+      - name: Verify Canonical Golden-Path Examples (fmt --check, check, run)
+        env:
+          PG_ENDPOINT: "127.0.0.1:5432"
+        run: |
+          for f in golden_crud/main.nk golden_tx/main.nk golden_validation/main.nk golden_workers/main.nk; do
+            nokymac fmt --check "$f"
+            nokymac check "$f"
+            nokymac run "$f"
+          done

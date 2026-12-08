@@ -5,13 +5,17 @@ struct RepoPostgresOutbox {
     pg: PgCap
 }
 
-/// Inicializa de forma idempotente las tablas `pets` y `outbox_events` en PostgreSQL.
+/// Inicializa de forma idempotente las tablas `pets`, `outbox_events` y `outbox_dlq` en PostgreSQL.
 fn init_pg_schema(pg: PgCap) -> Bool {
     let sql_pets = "CREATE TABLE IF NOT EXISTS pets (id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, price DOUBLE PRECISION NOT NULL, status TEXT NOT NULL)"
     let r1 = pg_exec(pg, sql_pets, [])
-    let sql_outbox = "CREATE TABLE IF NOT EXISTS outbox_events (id SERIAL PRIMARY KEY, event_type TEXT NOT NULL, aggregate_id TEXT NOT NULL, payload_json TEXT NOT NULL, published BOOLEAN NOT NULL DEFAULT FALSE)"
+    let sql_outbox = "CREATE TABLE IF NOT EXISTS outbox_events (id SERIAL PRIMARY KEY, event_type TEXT NOT NULL, aggregate_id TEXT NOT NULL, payload_json TEXT NOT NULL, published BOOLEAN NOT NULL DEFAULT FALSE, status TEXT NOT NULL DEFAULT 'PENDING', retry_count INTEGER NOT NULL DEFAULT 0)"
     let r2 = pg_exec(pg, sql_outbox, [])
-    return (r1 >= 0) and (r2 >= 0)
+    let _ = pg_exec(pg, "ALTER TABLE outbox_events ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'PENDING'", [])
+    let _ = pg_exec(pg, "ALTER TABLE outbox_events ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0", [])
+    let sql_dlq = "CREATE TABLE IF NOT EXISTS outbox_dlq (id SERIAL PRIMARY KEY, outbox_event_id INTEGER NOT NULL, event_type TEXT NOT NULL, aggregate_id TEXT NOT NULL, payload_json TEXT NOT NULL, reason TEXT NOT NULL)"
+    let r3 = pg_exec(pg, sql_dlq, [])
+    return (r1 >= 0) and (r2 >= 0) and (r3 >= 0)
 }
 
 impl CommandStorePets for RepoPostgresOutbox {

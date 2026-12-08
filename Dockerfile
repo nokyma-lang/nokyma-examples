@@ -4,8 +4,8 @@
 # ==============================================================================
 FROM debian:bookworm-slim
 
-ARG NOKYMA_VERSION=v1.0.1
-ARG NOKYMA_SHA256=f8d48719cfe83bad110ad4c472c35628461643aba83aa7c9a96897e3d2cc1ded
+ARG NOKYMA_VERSION=v1.0.3
+ARG NOKYMA_SHA256=060bfc114e15b2cb6d8eb5f6983b1c6904e6d2ad2940dfb59a30f00c443651c6
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl && \
