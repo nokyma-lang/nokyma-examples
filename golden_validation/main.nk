@@ -1,0 +1,34 @@
+import "std/validation.nk"
+
+type SignupOutcome = Accepted(String) | Rejected(String)
+
+fn validate_signup(name: String, email: String, deposit_cents: Int, lang: String) -> SignupOutcome {
+    let errs = val_new() |> val_required("name", name) |> val_email("email", email) |> val_min_int("deposit_cents", deposit_cents, 100)
+    if val_is_ok(errs) {
+        return SignupOutcome::Accepted(email)
+    }
+    return SignupOutcome::Rejected(val_errors_json_i18n(errs, lang))
+}
+
+fn main() -> String {
+    let ok_res = validate_signup("Ada Lovelace", "ada@nokyma.dev", 500, "en")
+    let ok_email = match ok_res {
+        SignupOutcome::Accepted(e) => e,
+        SignupOutcome::Rejected(_) => ""
+    }
+    assert(ok_email == "ada@nokyma.dev", "valid signup must be Accepted")
+    let bad_es = validate_signup("  ", "not-an-email", -10, "es")
+    let json_es = match bad_es {
+        SignupOutcome::Accepted(_) => "",
+        SignupOutcome::Rejected(j) => j
+    }
+    assert(str_contains(json_es, "correo electrónico válido"), "Spanish cumulative validation")
+    let bad_ja = validate_signup("", "bad", 0, "ja")
+    let json_ja = match bad_ja {
+        SignupOutcome::Accepted(_) => "",
+        SignupOutcome::Rejected(j) => j
+    }
+    assert(str_contains(json_ja, "有効なメールアドレス"), "Japanese cumulative validation")
+    print("GOLDEN_VALIDATION_OK " + ok_email)
+    return ok_email
+}

@@ -1,0 +1,48 @@
+import "std/result.nk"
+
+fn record_transfer(pg: PgCap, id: String, account: String, amount_cents: Int) -> StdResult {
+    let tx = pg_begin(pg)
+    let tx2 = pg_tx_exec(tx, "INSERT INTO golden_ledger (id, account, amount_cents) VALUES ($1, $2, CAST($3 AS BIGINT))", [id, account, to_string(amount_cents)])
+    if amount_cents > 100000 {
+        return StdResult::Err("limit_exceeded_auto_rolled_back")
+    }
+    match pg_commit(tx2) {
+        PgCommitResult::Ok(_) => {
+            return StdResult::Ok("committed:" + id)
+        },
+        PgCommitResult::Err(msg) => {
+            return StdResult::Err("commit_failed:" + msg)
+        }
+    }
+}
+
+fn run_demo(pg: PgCap) -> StdResult {
+    let _ = pg_exec(pg, "CREATE TABLE IF NOT EXISTS golden_ledger (id TEXT PRIMARY KEY, account TEXT NOT NULL, amount_cents BIGINT NOT NULL CHECK (amount_cents > 0))", [])
+    let _ = pg_exec(pg, "DELETE FROM golden_ledger", [])
+    let ok_msg = record_transfer(pg, "tx-ok-1", "checking", 2500)?
+    let rolled = match record_transfer(pg, "tx-rollback-2", "checking", 250000) {
+        StdResult::Ok(s) => s,
+        StdResult::Err(e) => e
+    }
+    let rows = pg_query_doc(pg, "SELECT id FROM golden_ledger", [])
+    assert(jdoc_len(rows) == 1, "only committed transfer must exist in PostgreSQL")
+    return StdResult::Ok(ok_msg + "|" + rolled)
+}
+
+fn main() -> String {
+    let env = env_sandbox(["PG_ENDPOINT", "PG_USER", "PG_PASS", "PG_DB"])
+    let pg_ep = env_get_or(env, "PG_ENDPOINT", "127.0.0.1:5432")
+    let pg_user = env_get_or(env, "PG_USER", "nokyma")
+    let pg_pass = env_get_or(env, "PG_PASS", "nokyma_secret_pg_password")
+    let pg_db = env_get_or(env, "PG_DB", "petshop")
+    let net = net_sandbox([pg_ep])
+    let pg = pg_connect(net, pg_ep, pg_user, pg_pass, pg_db)
+    let summary = match run_demo(pg) {
+        StdResult::Ok(s) => s,
+        StdResult::Err(e) => "ERR:" + e
+    }
+    assert(str_contains(summary, "committed:tx-ok-1"), "commit verified")
+    assert(str_contains(summary, "limit_exceeded_auto_rolled_back"), "auto-rollback verified")
+    print("GOLDEN_TX_OK " + summary)
+    return summary
+}

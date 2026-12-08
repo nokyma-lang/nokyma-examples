@@ -1,16 +1,17 @@
-/// Paquete oficial de cálculo de tarifas (`PURE_COMPUTATION` garantizado por firma Ed25519).
-type ImportePositivo = Float where value > 0.0
+/// Official pricing package (`PURE_COMPUTATION` guaranteed by Ed25519 signature).
+/// All monetary amounts use exact integer minor units (cents) — never IEEE 754 `Float`.
+type PositiveCents = Int where value > 0
 
-/// Aplica descuento por volumen e impuesto estándar devolviendo el total redondeado.
-fn cotizar_pedido(base: ImportePositivo, unidades: Int) -> Float
-    requires unidades > 0
-    ensures result > 0.0
+/// Applies volume discount (10% for >= 10 units) and 21% VAT using exact integer arithmetic (rounded half-up).
+fn quote_order_cents(unit_price_cents: PositiveCents, units: Int) -> Int
+    requires units > 0
+    ensures result > 0
 {
-    let subtotal = base * to_float(unidades)
-    let con_descuento = if unidades >= 10 {
-        subtotal * 0.90
+    let subtotal_cents = unit_price_cents * units
+    let discounted_cents = if units >= 10 {
+        (subtotal_cents * 90 + 50) / 100
     } else {
-        subtotal
+        subtotal_cents
     }
-    return con_descuento * 1.21
+    return (discounted_cents * 121 + 50) / 100
 }

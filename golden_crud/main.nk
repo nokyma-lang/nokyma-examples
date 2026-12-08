@@ -1,0 +1,89 @@
+import "std/http_router.nk"
+
+struct Item {
+    id: String,
+    name: String,
+    price_cents: Int,
+    formatted_price: String
+}
+
+type DocResult = Ok(JsonDoc) | Err(String)
+
+type CentsResult = Ok(Int) | Err(String)
+
+type ItemResult = Ok(Item) | Err(String)
+
+fn parse_json_doc(body: String) -> DocResult {
+    match json_parse(body) {
+        JsonParseResult::JsonOk(d) => {
+            return DocResult::Ok(d)
+        },
+        JsonParseResult::JsonInvalid(e) => {
+            return DocResult::Err(e)
+        }
+    }
+}
+
+fn parse_price_cents(doc: JsonDoc) -> CentsResult {
+    let cents = jdoc_int(doc, "price_cents")
+    if cents <= 0 {
+        return CentsResult::Err("price_cents must be positive")
+    }
+    return CentsResult::Ok(cents)
+}
+
+fn build_item(id: String, body: String, locale: String) -> ItemResult {
+    let doc = parse_json_doc(body)?
+    let name = jdoc_str_or(doc, "name", "")
+    if name.length == 0 {
+        return ItemResult::Err("name is required")
+    }
+    let cents = parse_price_cents(doc)?
+    let amount = money_from_minor(cents, "EUR")
+    return ItemResult::Ok(Item { id: id, name: name, price_cents: cents, formatted_price: money_format(locale, amount, "symbol") })
+}
+
+task serve_once(srv: HttpListener) {
+    match http_accept_req(srv) {
+        HttpInboundReq::HttpReqFull(method, target, _tok, accept_lang, body, reply) => {
+            if method == "POST" and route_match("/items/:id", target) {
+                let params = route_params("/items/:id", target)
+                let query = route_parse_query(target)
+                let id = map_get_or(params, "id", "")
+                let locale = map_get_or(query, "locale", if accept_lang.length > 0 {
+                    accept_lang
+                } else {
+                    "en-US"
+                })
+                match build_item(id, body, locale) {
+                    ItemResult::Ok(item) => {
+                        reply |> http_json(201, item)
+                    },
+                    ItemResult::Err(msg) => {
+                        let _ = http_respond(reply, 400, msg)
+                    }
+                }
+            } else {
+                let _ = http_respond(reply, 404, "not_found")
+            }
+        }
+    }
+}
+
+fn main() -> String {
+    let net = net_sandbox(["127.0.0.1:*"])
+    let srv = http_listen(net, "127.0.0.1:0")
+    let url = "http://" + http_listener_addr(srv) + "/items/sku-42?locale=es-ES"
+    let mut out = ""
+    sync {
+        spawn serve_once(srv)
+        out = match http_post_json(net, url, "{\"name\":\"Coffee\",\"price_cents\":450}", "") {
+            HttpResult::HttpOk(code, body) => to_string(code) + ":" + body,
+            HttpResult::HttpErr(e) => "ERR:" + e
+        }
+    }
+    assert(str_starts_with(out, "201:"), "expected 201 Created")
+    assert(str_contains(out, "\"price_cents\":450"), "integer minor units preserved")
+    print("GOLDEN_CRUD_OK " + out)
+    return out
+}

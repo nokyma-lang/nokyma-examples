@@ -1,0 +1,40 @@
+type JobMsg = Work(Int) | Stop
+
+task worker(jobs: Channel[JobMsg], results: Channel[Int]) {
+    let mut running = true
+    while running {
+        match recv(jobs) {
+            JobMsg::Work(n) => {
+                let _ = send(results, n * n)
+            },
+            JobMsg::Stop => {
+                running = false
+            }
+        }
+    }
+}
+
+fn main() -> String {
+    let jobs: Channel[JobMsg] = channel_bounded(4)
+    let results: Channel[Int] = channel_bounded(8)
+    let mut sum = 0
+    sync {
+        spawn worker(jobs, results)
+        spawn worker(jobs, results)
+        let mut i = 1
+        while i <= 6 {
+            let _ = send(jobs, JobMsg::Work(i))
+            i = i + 1
+        }
+        let _ = send(jobs, JobMsg::Stop)
+        let _ = send(jobs, JobMsg::Stop)
+        let mut received = 0
+        while received < 6 {
+            sum = sum + recv(results)
+            received = received + 1
+        }
+    }
+    assert(sum == 91, "bounded worker pool sum must equal 91")
+    print("GOLDEN_WORKERS_OK sum=" + to_string(sum))
+    return to_string(sum)
+}

@@ -1,8 +1,9 @@
 import "../vendor/pure_pricing/lib.nk"
 
-/// Consumidor protegido por `nokyma.policy.json`: el compilador verifica firma Ed25519,
-/// hash canónico del AST y ausencia total de capacidades (`PURE_COMPUTATION`) antes de compilar.
+/// Protected by `nokyma.policy.json`: compiler verifies Ed25519 signature,
+/// canonical AST hash, and `PURE_COMPUTATION` capability ceiling before compiling.
 fn main() -> String {
-    let total = cotizar_pedido(50.0, 10)
-    return "COTIZACION_SEGURA=" + to_string(total)
+    let total_cents = quote_order_cents(5000, 10)
+    assert(total_cents == 54450, "10 x 50.00 EUR (-10% + 21% VAT) = 544.50 EUR (54450 cents)")
+    return "QUOTE_CENTS=" + to_string(total_cents)
 }
