@@ -7,9 +7,13 @@ on:
     branches: ["main"]
   workflow_dispatch:
 
+env:
+  NOKYMA_VERSION: "v1.0.1"
+  NOKYMA_SHA256: "f8d48719cfe83bad110ad4c472c35628461643aba83aa7c9a96897e3d2cc1ded"
+
 jobs:
   verify-examples:
-    name: Verify Examples with Released nokymac Binary
+    name: Verify Examples with Pinned nokymac Binary
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -40,9 +44,11 @@ jobs:
       - name: Checkout nokyma-examples
         uses: actions/checkout@v4
 
-      - name: Download latest nokymac release
+      - name: Download & verify pinned nokymac release (SHA-256)
         run: |
-          curl -fsSL "https://github.com/nokyma-lang/nokyma/releases/latest/download/nokymac-linux-x86_64.tar.gz" -o /tmp/nokymac.tar.gz
+          URL="https://github.com/nokyma-lang/nokyma/releases/download/${NOKYMA_VERSION}/nokymac-${NOKYMA_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL "$URL" -o /tmp/nokymac.tar.gz
+          echo "${NOKYMA_SHA256}  /tmp/nokymac.tar.gz" | sha256sum -c -
           mkdir -p /tmp/nokyma-pkg
           tar -xzf /tmp/nokymac.tar.gz -C /tmp/nokyma-pkg
           sudo install -m 0755 /tmp/nokyma-pkg/nokymac /usr/local/bin/nokymac
@@ -54,13 +60,25 @@ jobs:
           nokymac check-config pet_shop/config staging
           nokymac check-config pet_shop/config prod
 
+      - name: Verify fail-closed secret rejection in prod stage
+        run: |
+          if NOKYMA_STAGE=prod PG_PASS=nokyma_secret_pg_password API_SECRET=nokyma-petshop-hmac-secret-2026 nokymac run pet_shop/server.nk; then
+            echo "ERROR: prod stage accepted default example secrets!"
+            exit 1
+          fi
+          if NOKYMA_STAGE=prod nokymac run pet_shop/server.nk; then
+            echo "ERROR: prod stage started with empty secrets!"
+            exit 1
+          fi
+          echo "OK: prod stage rejected missing/default example secrets"
+
       - name: Run PetShop CQRS End-to-End verification (PostgreSQL 16 + MongoDB 7)
         env:
           PG_ENDPOINT: "127.0.0.1:5432"
           MONGO_ENDPOINT: "127.0.0.1:27017"
         run: nokymac run pet_shop/e2e_verify.nk
 
-      - name: Verify Ed25519 Signed Packages & Native AOT (-O3 SIMD)
+      - name: Verify Ed25519 Signed Packages & Native AOT (-O3)
         run: |
           nokymac pkg verify signed_packages/vendor/pure_pricing/lib.nk --allow-caps PURE_COMPUTATION
           nokymac build --native -o /tmp/cotizador_ci signed_packages/app/main.nk

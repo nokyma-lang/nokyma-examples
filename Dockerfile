@@ -1,30 +1,31 @@
 # ==============================================================================
-# Nokyma PetShop CQRS API — External Consumer Image
-# Installs prebuilt `nokymac` binary from https://github.com/nokyma-lang/nokyma
+# Nokyma PetShop CQRS API — External Consumer Image (Non-Root, SHA-256 Pinned)
+# Installs pinned `nokymac` binary from https://github.com/nokyma-lang/nokyma
 # ==============================================================================
 FROM debian:bookworm-slim
 
-ARG NOKYMA_VERSION=latest
+ARG NOKYMA_VERSION=v1.0.1
+ARG NOKYMA_SHA256=f8d48719cfe83bad110ad4c472c35628461643aba83aa7c9a96897e3d2cc1ded
+
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl && \
     rm -rf /var/lib/apt/lists/* && \
-    if [ "${NOKYMA_VERSION}" = "latest" ]; then \
-      URL="https://github.com/nokyma-lang/nokyma/releases/latest/download/nokymac-linux-x86_64.tar.gz"; \
-    else \
-      URL="https://github.com/nokyma-lang/nokyma/releases/download/${NOKYMA_VERSION}/nokymac-${NOKYMA_VERSION}-x86_64-unknown-linux-gnu.tar.gz"; \
-    fi && \
+    URL="https://github.com/nokyma-lang/nokyma/releases/download/${NOKYMA_VERSION}/nokymac-${NOKYMA_VERSION}-x86_64-unknown-linux-gnu.tar.gz" && \
     curl -fsSL "$URL" -o /tmp/nokymac.tar.gz && \
+    echo "${NOKYMA_SHA256}  /tmp/nokymac.tar.gz" | sha256sum -c - && \
     mkdir -p /tmp/nokyma-pkg && \
     tar -xzf /tmp/nokymac.tar.gz -C /tmp/nokyma-pkg && \
     install -m 0755 /tmp/nokyma-pkg/nokymac /usr/local/bin/nokymac && \
-    rm -rf /tmp/nokymac.tar.gz /tmp/nokyma-pkg
+    rm -rf /tmp/nokymac.tar.gz /tmp/nokyma-pkg && \
+    groupadd --system nokyma && \
+    useradd --system --gid nokyma --create-home --home-dir /home/nokyma nokyma
 
 WORKDIR /app
-COPY pet_shop ./pet_shop
+COPY --chown=nokyma:nokyma pet_shop ./pet_shop
 
 ENV NOKYMA_STAGE=prod
 ENV NOKYMA_CONFIG_DIR=/app/pet_shop/config
-ENV HTTP_BIND=0.0.0.0:8080
 
+USER nokyma
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/nokymac", "run", "pet_shop/server.nk"]

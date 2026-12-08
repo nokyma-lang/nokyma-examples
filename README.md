@@ -2,22 +2,24 @@
 
 <p align="center"><img src="assets/logo.jpeg" alt="Nokyma — The LLM-Native Language" width="180" /></p>
 
-# Nokyma Official Examples (`nokyma-examples`)
+# Nokyma Official Examples (`nokyma-examples` — Technical Preview)
 
-Production-grade applications written in **Nokyma (`.nk`)** consuming prebuilt `nokymac` binaries from [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma/releases) just like an external engineering team.
+> [!WARNING]
+> **Status: Technical Preview (Pre-Audit).** These showcase applications consume pinned `nokymac` binaries (`v1.0.1`, SHA-256 verified) from [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma/releases). In `staging` and `prod`, `pet_shop/server.nk` enforces **fail-closed secret validation** and refuses to start with empty or example credentials.
 
 ## Included Showcases
 
 | Example | Highlights |
 | :--- | :--- |
-| [**`pet_shop/`**](pet_shop/) | Full CQRS REST API with PostgreSQL 16 (`unique PgTx` + auto-ROLLBACK), Transactional Outbox, MongoDB 7 read projections, multi-stage `ConfigCap` (`dev`/`staging`/`prod`), exact ISO 4217 multi-currency `/quote`, and 8-language `Accept-Language` error messages. |
-| [**`signed_packages/`**](signed_packages/) | Supply-chain security with Ed25519 (RFC 8032) AST-anchored signatures and `nokyma.policy.json` (`allow_caps = ["PURE_COMPUTATION"]`). |
-| [**`aot_benchmarks/`**](aot_benchmarks/) | Native AOT (`-O3` SIMD) numeric and Perceus zero-copy matrix benchmarks. |
+| [**`pet_shop/`**](pet_shop/) | CQRS REST API with PostgreSQL 16 (`unique PgTx` + auto-ROLLBACK + checked `PgCommitResult`), Transactional Outbox, MongoDB 7 read projections, multi-stage `ConfigCap` (`dev`/`staging`/`prod`), exact ISO 4217 multi-currency `/quote`, and 8-language `Accept-Language` error messages. |
+| [**`signed_packages/`**](signed_packages/) | Supply-chain provenance with Ed25519 AST-anchored signatures and `nokyma.policy.json` (`allow_caps = ["PURE_COMPUTATION"]`). |
+| [**`aot_benchmarks/`**](aot_benchmarks/) | Native C11 AOT (`-O3`) numeric and Perceus zero-copy matrix benchmarks. |
 
 ## Quick Start
 
 ```bash
-# 1. Launch PetShop CQRS + PostgreSQL 16 + MongoDB 7 via Docker Compose
+# 1. Configure secrets and launch PetShop CQRS + PostgreSQL 16 + MongoDB 7 via Docker Compose
+cp .env.example .env   # Edit PG_PASS, MONGO_PASS, and API_SECRET (>=16 chars)
 docker compose up -d --build
 
 # 2. Or run directly with a local `nokymac` binary
@@ -29,8 +31,8 @@ nokymac build --native -o /tmp/fib aot_benchmarks/fib_collatz.nk && /tmp/fib
 
 ## Related Repositories
 
-- [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma) — Core compiler (`nokymac`), 11 stdlib crates, MCP server, and GitHub Releases.
-- [**`nokyma-lang/nokyma-playground`**](https://github.com/nokyma-lang/nokyma-playground) — Interactive 8-language Web Playground with live PetShop UI & sandboxed Language Lab.
+- [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma) — Core compiler (`nokymac`), 12 workspace crates, MCP server, and GitHub Releases.
+- [**`nokyma-lang/nokyma-playground`**](https://github.com/nokyma-lang/nokyma-playground) — Interactive 8-language Web Playground with read-only PetShop proxy & fail-closed Language Lab.
 
 ## License
 
