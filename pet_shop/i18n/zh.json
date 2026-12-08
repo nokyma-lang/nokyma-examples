@@ -7,5 +7,7 @@
   "pet_not_found_in_cqrs_view": "在 MongoDB CQRS 读视图中未找到该宠物。",
   "missing_pet_id": "URL 路径中缺少宠物 ID。",
   "empty_id": "宠物 ID 不能为空。",
-  "route_not_found": "未找到路由。"
+  "route_not_found": "未找到路由。",
+  "invalid_credentials": "邮箱或密码无效。",
+  "forbidden_role": "禁止访问：您的 JWT 角色无权执行此操作。"
 }

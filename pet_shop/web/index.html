@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nokyma PetShop CQRS — Interactive RBAC Demo</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-2: #273549;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-dark: #0284c7;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a855f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container { max-width: 1200px; margin: 0 auto; padding: 20px; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 20px;
+    }
+    h1 { margin: 0; font-size: 1.4rem; display: flex; align-items: center; gap: 10px; }
+    .badge {
+      display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 0.75rem; font-weight: 600;
+      background: var(--surface-2); border: 1px solid var(--border);
+    }
+    .badge.ok { color: var(--green); border-color: rgba(34,197,94,0.4); background: rgba(34,197,94,0.1); }
+    .badge.err { color: var(--red); border-color: rgba(239,68,68,0.4); background: rgba(239,68,68,0.1); }
+    .badge.warn { color: var(--amber); border-color: rgba(245,158,11,0.4); background: rgba(245,158,11,0.1); }
+    .badge.admin { color: var(--purple); border-color: rgba(168,85,247,0.4); background: rgba(168,85,247,0.12); }
+    .badge.user { color: var(--accent); border-color: rgba(56,189,248,0.4); background: rgba(56,189,248,0.12); }
+
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 16px; margin-bottom: 20px;
+    }
+    .card h2 { margin: 0 0 12px 0; font-size: 1.08rem; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .col { display: flex; flex-direction: column; gap: 6px; }
+    label { font-size: 0.8rem; color: var(--muted); }
+    input, select {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 8px 10px; font-size: 0.9rem;
+    }
+    button {
+      background: var(--accent-dark); color: #fff; border: none; border-radius: 6px;
+      padding: 8px 14px; font-size: 0.85rem; font-weight: 600; cursor: pointer;
+    }
+    button:hover { filter: brightness(1.1); }
+    button.secondary { background: var(--surface-2); border: 1px solid var(--border); color: var(--text); }
+    button.danger { background: #b91c1c; }
+    button.purple { background: #7e22ce; }
+    button.active-role { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    pre {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+      padding: 10px; font-size: 0.8rem; overflow-x: auto; margin: 8px 0 0 0; color: #cbd5e1;
+    }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; }
+    .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 12px; }
+    @media (max-width: 600px) { .stats-grid { grid-template-columns: repeat(2, 1fr); } }
+    .stat-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; text-align: center; }
+    .stat-val { font-size: 1.4rem; font-weight: 700; color: var(--accent); }
+    .stat-lbl { font-size: 0.75rem; color: var(--muted); }
+    .muted { color: var(--muted); font-size: 0.84rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>
+          Nokyma PetShop CQRS
+          <span id="healthBadge" class="badge">Checking /health...</span>
+        </h1>
+        <div class="muted">PostgreSQL 16 (unique PgTx) &rarr; Transactional Outbox &rarr; MongoDB 7 Read View &bull; HS256 JWT RBAC</div>
+      </div>
+      <div class="row">
+        <label for="langSelect">Accept-Language:</label>
+        <select id="langSelect">
+          <option value="en" selected>en (English)</option>
+          <option value="es">es (Español)</option>
+          <option value="fr">fr (Français)</option>
+          <option value="de">de (Deutsch)</option>
+          <option value="pt">pt (Português)</option>
+          <option value="it">it (Italiano)</option>
+          <option value="ja">ja (日本語)</option>
+          <option value="zh">zh (中文)</option>
+        </select>
+      </div>
+    </header>
+
+    <!-- Role & Auth Switcher -->
+    <section class="card">
+      <h2>
+        <span>Role &amp; Auth Switcher (<code>POST /auth/login</code>)</span>
+        <span id="activeRoleBadge" class="badge">Anonymous (No JWT)</span>
+      </h2>
+      <div class="row" style="margin-bottom: 12px;">
+        <button id="btnRoleAnon" class="secondary active-role" onclick="switchAnonymous()">Anonymous (No JWT)</button>
+        <button id="btnRoleUser" onclick="loginPreset('user@petshop.local', 'petshop-user-2026')">1-Click Login: USER (Pet Seeker)</button>
+        <button id="btnRoleAdmin" class="purple" onclick="loginPreset('admin@petshop.local', 'petshop-admin-2026')">1-Click Login: ADMIN (Space Manager)</button>
+      </div>
+      <div class="row" style="margin-bottom: 8px;">
+        <input id="loginEmail" type="email" value="user@petshop.local" placeholder="Email" style="min-width: 210px;" />
+        <input id="loginPass" type="password" value="petshop-user-2026" placeholder="Password" style="min-width: 180px;" />
+        <button class="secondary" onclick="loginManual()">POST /auth/login</button>
+      </div>
+      <div class="muted">Demo accounts: <code>user@petshop.local</code> / <code>petshop-user-2026</code> (USER) &bull; <code>admin@petshop.local</code> / <code>petshop-admin-2026</code> (ADMIN,WRITER)</div>
+      <pre id="jwtClaimsBox">No active JWT. Requests are sent anonymously (without X-Nokyma-Token).</pre>
+    </section>
+
+    <div class="grid-2">
+      <!-- Pet Seeker View -->
+      <section class="card">
+        <h2>
+          <span>Pet Seeker View (MongoDB CQRS Read)</span>
+          <button class="secondary" onclick="loadCatalog()">Refresh Catalog</button>
+        </h2>
+        <div class="row" style="margin-bottom: 10px;">
+          <input id="searchInput" type="text" placeholder="Search by name or id..." oninput="renderCatalog()" style="flex: 1; min-width: 150px;" />
+          <select id="catFilter" onchange="renderCatalog()">
+            <option value="">All categories</option>
+            <option value="cat">cat</option>
+            <option value="dog">dog</option>
+            <option value="bird">bird</option>
+            <option value="reptile">reptile</option>
+          </select>
+          <select id="statusFilter" onchange="renderCatalog()">
+            <option value="">All statuses</option>
+            <option value="available">available</option>
+            <option value="adopted">adopted</option>
+            <option value="reserved">reserved</option>
+          </select>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th><th>Name</th><th>Category</th><th>Price (EUR)</th><th>Status</th><th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="catalogBody">
+            <tr><td colspan="6" class="muted">Loading catalog...</td></tr>
+          </tbody>
+        </table>
+
+        <!-- ISO 4217 Currency Quote Calculator -->
+        <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border);">
+          <h3 style="margin: 0 0 8px 0; font-size: 0.96rem;">ISO 4217 Price Quote Calculator (<code>GET /pets/:id/quote</code>)</h3>
+          <div class="row">
+            <input id="quotePetId" type="text" placeholder="Pet ID (e.g. pet-luna)" style="flex: 1;" />
+            <select id="quoteCurrency">
+              <option value="EUR">EUR</option>
+              <option value="USD" selected>USD</option>
+              <option value="GBP">GBP</option>
+              <option value="JPY">JPY</option>
+              <option value="MXN">MXN</option>
+              <option value="BRL">BRL</option>
+              <option value="INR">INR</option>
+              <option value="CHF">CHF</option>
+              <option value="CNY">CNY</option>
+            </select>
+            <button onclick="fetchQuote()">Get Quote</button>
+          </div>
+          <pre id="quoteResult">Select a pet or enter a Pet ID to calculate an exact ISO 4217 quote.</pre>
+        </div>
+      </section>
+
+      <!-- Admin Space View -->
+      <section class="card">
+        <h2>
+          <span>Admin Space View (PostgreSQL Write + Outbox + Stats)</span>
+          <button class="secondary" onclick="loadStats()">Refresh /admin/stats</button>
+        </h2>
+
+        <div class="stats-grid">
+          <div class="stat-box"><div id="statPg" class="stat-val">-</div><div class="stat-lbl">PG Pets</div></div>
+          <div class="stat-box"><div id="statMongo" class="stat-val">-</div><div class="stat-lbl">Mongo View</div></div>
+          <div class="stat-box"><div id="statOutbox" class="stat-val">-</div><div class="stat-lbl">Outbox Pending</div></div>
+          <div class="stat-box"><div id="statStage" class="stat-val">-</div><div class="stat-lbl">Stage</div></div>
+        </div>
+
+        <div class="row" style="margin-bottom: 14px;">
+          <button class="purple" onclick="flushOutbox()">Flush Outbox (POST /outbox/flush)</button>
+          <button class="danger" onclick="testRbacWrite()">Test RBAC: Attempt POST /pets</button>
+        </div>
+
+        <h3 style="margin: 0 0 8px 0; font-size: 0.96rem;">Create / Update Pet (<code>POST /pets</code> &amp; <code>PUT /pets/:id</code>)</h3>
+        <div class="row" style="margin-bottom: 8px;">
+          <div class="col" style="flex: 1;"><label>ID</label><input id="petId" value="pet-luna" /></div>
+          <div class="col" style="flex: 1;"><label>Name</label><input id="petName" value="Luna" /></div>
+        </div>
+        <div class="row" style="margin-bottom: 10px;">
+          <div class="col" style="flex: 1;"><label>Category</label><input id="petCategory" value="cat" /></div>
+          <div class="col" style="flex: 1;"><label>Price (EUR)</label><input id="petPrice" type="number" step="0.01" value="120.50" /></div>
+          <div class="col" style="flex: 1;">
+            <label>Status</label>
+            <select id="petStatus">
+              <option value="available">available</option>
+              <option value="adopted">adopted</option>
+              <option value="reserved">reserved</option>
+            </select>
+          </div>
+        </div>
+        <div class="row">
+          <button onclick="createPet()">Create Pet (POST /pets)</button>
+          <button class="secondary" onclick="updatePet()">Update Pet (PUT /pets/:id)</button>
+        </div>
+      </section>
+    </div>
+
+    <!-- Live HTTP & RBAC Inspector -->
+    <section class="card">
+      <h2>
+        <span>Live HTTP &amp; RBAC Proof Inspector</span>
+        <span id="lastStatusBadge" class="badge">Ready</span>
+      </h2>
+      <div class="muted">Every API call (including <code>401 Unauthorized</code> for Anonymous and <code>403 Forbidden</code> when <code>USER</code> attempts an Admin action) is logged here verbatim from Nokyma.</div>
+      <pre id="inspectorBox">Waiting for first API interaction...</pre>
+    </section>
+  </div>
+
+  <script>
+    let currentToken = "";
+    let currentClaims = null;
+    let catalogItems = [];
+
+    function getLang() {
+      return document.getElementById("langSelect").value || "en";
+    }
+
+    function decodeJwtPayload(token) {
+      try {
+        const parts = token.split(".");
+        if (parts.length !== 3) return null;
+        const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+        const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+        return JSON.parse(atob(padded));
+      } catch (e) {
+        return null;
+      }
+    }
+
+    async function apiFetch(method, path, bodyObj) {
+      const headers = { "Accept-Language": getLang() };
+      if (currentToken) headers["X-Nokyma-Token"] = currentToken;
+      if (bodyObj !== undefined) headers["Content-Type"] = "application/json";
+
+      const res = await fetch(path, {
+        method,
+        headers,
+        body: bodyObj !== undefined ? JSON.stringify(bodyObj) : undefined
+      });
+      const text = await res.text();
+      let parsed = text;
+      try { parsed = JSON.parse(text); } catch (_) {}
+
+      const badge = document.getElementById("lastStatusBadge");
+      badge.textContent = `${res.status} ${method} ${path}`;
+      badge.className = "badge " + (res.ok ? "ok" : (res.status === 403 ? "warn" : "err"));
+
+      document.getElementById("inspectorBox").textContent = JSON.stringify({
+        request: { method, path, acceptLanguage: getLang(), hasJwt: Boolean(currentToken) },
+        response: { status: res.status, body: parsed }
+      }, null, 2);
+
+      return { status: res.status, ok: res.ok, data: parsed, raw: text };
+    }
+
+    function updateAuthUI() {
+      const badge = document.getElementById("activeRoleBadge");
+      const box = document.getElementById("jwtClaimsBox");
+      document.getElementById("btnRoleAnon").classList.toggle("active-role", !currentToken);
+      const roles = currentClaims && currentClaims.roles ? String(currentClaims.roles) : "";
+      document.getElementById("btnRoleUser").classList.toggle("active-role", Boolean(currentToken) && !roles.includes("ADMIN"));
+      document.getElementById("btnRoleAdmin").classList.toggle("active-role", Boolean(currentToken) && roles.includes("ADMIN"));
+
+      if (!currentToken) {
+        badge.textContent = "Anonymous (No JWT)";
+        badge.className = "badge";
+        box.textContent = "No active JWT. Requests are sent anonymously (without X-Nokyma-Token).";
+      } else if (roles.includes("ADMIN")) {
+        badge.textContent = `ADMIN (${currentClaims.sub || "admin"})`;
+        badge.className = "badge admin";
+        box.textContent = JSON.stringify({ claims: currentClaims, tokenPreview: currentToken.slice(0, 42) + "..." }, null, 2);
+      } else {
+        badge.textContent = `USER (${currentClaims?.sub || "user"})`;
+        badge.className = "badge user";
+        box.textContent = JSON.stringify({ claims: currentClaims, tokenPreview: currentToken.slice(0, 42) + "..." }, null, 2);
+      }
+    }
+
+    function switchAnonymous() {
+      currentToken = "";
+      currentClaims = null;
+      updateAuthUI();
+      loadStats();
+    }
+
+    async function loginPreset(email, password) {
+      document.getElementById("loginEmail").value = email;
+      document.getElementById("loginPass").value = password;
+      await loginManual();
+    }
+
+    async function loginManual() {
+      const email = document.getElementById("loginEmail").value.trim();
+      const password = document.getElementById("loginPass").value;
+      const r = await apiFetch("POST", "/auth/login", { email, password });
+      if (r.ok && r.data && r.data.token) {
+        currentToken = r.data.token;
+        currentClaims = decodeJwtPayload(currentToken);
+        updateAuthUI();
+        await loadStats();
+      }
+    }
+
+    async function checkHealth() {
+      try {
+        const res = await fetch("/health");
+        const data = await res.json();
+        const b = document.getElementById("healthBadge");
+        b.textContent = data.ok ? "API Healthy" : "API Unhealthy";
+        b.className = "badge " + (data.ok ? "ok" : "err");
+      } catch (_) {
+        const b = document.getElementById("healthBadge");
+        b.textContent = "API Offline";
+        b.className = "badge err";
+      }
+    }
+
+    async function loadCatalog() {
+      const r = await apiFetch("GET", "/pets");
+      catalogItems = Array.isArray(r.data) ? r.data : [];
+      renderCatalog();
+    }
+
+    function renderCatalog() {
+      const q = document.getElementById("searchInput").value.trim().toLowerCase();
+      const cat = document.getElementById("catFilter").value;
+      const st = document.getElementById("statusFilter").value;
+
+      const filtered = catalogItems.filter((p) => {
+        const id = String(p._id || p.id || "").toLowerCase();
+        const name = String(p.name || "").toLowerCase();
+        if (q && !id.includes(q) && !name.includes(q)) return false;
+        if (cat && p.category !== cat) return false;
+        if (st && p.status !== st) return false;
+        return true;
+      });
+
+      const tbody = document.getElementById("catalogBody");
+      if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="muted">No pets match the current filter in MongoDB pets_view.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered.map((p) => {
+        const id = String(p._id || p.id || "");
+        const name = String(p.name || "");
+        const category = String(p.category || "");
+        const price = Number(p.price || 0).toFixed(2);
+        const status = String(p.status || "");
+        return `<tr>
+          <td><code>${escapeHtml(id)}</code></td>
+          <td>${escapeHtml(name)}</td>
+          <td>${escapeHtml(category)}</td>
+          <td>&euro;${price}</td>
+          <td><span class="badge">${escapeHtml(status)}</span></td>
+          <td class="row">
+            <button class="secondary" onclick="selectForQuote('${escapeAttr(id)}')">Quote</button>
+            <button class="danger" onclick="deletePet('${escapeAttr(id)}')">Delete</button>
+          </td>
+        </tr>`;
+      }).join("");
+    }
+
+    function selectForQuote(id) {
+      document.getElementById("quotePetId").value = id;
+      document.getElementById("petId").value = id;
+      fetchQuote();
+    }
+
+    async function fetchQuote() {
+      const id = document.getElementById("quotePetId").value.trim();
+      const cur = document.getElementById("quoteCurrency").value;
+      if (!id) return;
+      const r = await apiFetch("GET", `/pets/${encodeURIComponent(id)}/quote?currency=${encodeURIComponent(cur)}`);
+      document.getElementById("quoteResult").textContent = JSON.stringify(r.data, null, 2);
+    }
+
+    async function loadStats() {
+      const r = await apiFetch("GET", "/admin/stats");
+      if (r.ok && r.data) {
+        document.getElementById("statPg").textContent = r.data.pets_pg;
+        document.getElementById("statMongo").textContent = r.data.pets_view;
+        document.getElementById("statOutbox").textContent = r.data.outbox_pending;
+        document.getElementById("statStage").textContent = r.data.stage;
+      } else {
+        document.getElementById("statPg").textContent = r.status;
+        document.getElementById("statMongo").textContent = "-";
+        document.getElementById("statOutbox").textContent = "-";
+        document.getElementById("statStage").textContent = "denied";
+      }
+    }
+
+    async function createPet() {
+      const payload = {
+        id: document.getElementById("petId").value.trim(),
+        name: document.getElementById("petName").value.trim(),
+        category: document.getElementById("petCategory").value.trim(),
+        price: parseFloat(document.getElementById("petPrice").value),
+        status: document.getElementById("petStatus").value
+      };
+      const r = await apiFetch("POST", "/pets", payload);
+      if (r.ok) {
+        await loadCatalog();
+        await loadStats();
+      }
+    }
+
+    async function updatePet() {
+      const id = document.getElementById("petId").value.trim();
+      if (!id) return;
+      const payload = {
+        name: document.getElementById("petName").value.trim(),
+        category: document.getElementById("petCategory").value.trim(),
+        price: parseFloat(document.getElementById("petPrice").value),
+        status: document.getElementById("petStatus").value
+      };
+      const r = await apiFetch("PUT", `/pets/${encodeURIComponent(id)}`, payload);
+      if (r.ok) {
+        await loadCatalog();
+        await loadStats();
+      }
+    }
+
+    async function deletePet(id) {
+      const r = await apiFetch("DELETE", `/pets/${encodeURIComponent(id)}`);
+      if (r.ok) {
+        await loadCatalog();
+        await loadStats();
+      }
+    }
+
+    async function flushOutbox() {
+      const r = await apiFetch("POST", "/outbox/flush", {});
+      if (r.ok) {
+        await loadCatalog();
+        await loadStats();
+      }
+    }
+
+    async function testRbacWrite() {
+      await apiFetch("POST", "/pets", {
+        id: "pet-rbac-probe",
+        name: "RBAC Probe",
+        category: "cat",
+        price: 99.0,
+        status: "available"
+      });
+    }
+
+    function escapeHtml(s) {
+      return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+    function escapeAttr(s) {
+      return s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+    }
+
+    checkHealth();
+    updateAuthUI();
+    loadCatalog();
+  </script>
+</body>
+</html>

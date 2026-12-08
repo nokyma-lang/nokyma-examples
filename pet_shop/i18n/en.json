@@ -7,5 +7,7 @@
   "pet_not_found_in_cqrs_view": "Pet not found in MongoDB CQRS read view.",
   "missing_pet_id": "Missing pet identifier in URL path.",
   "empty_id": "Pet identifier cannot be empty.",
-  "route_not_found": "Endpoint route not found."
+  "route_not_found": "Endpoint route not found.",
+  "invalid_credentials": "Invalid email or password.",
+  "forbidden_role": "Forbidden: your JWT role does not have permission for this action."
 }

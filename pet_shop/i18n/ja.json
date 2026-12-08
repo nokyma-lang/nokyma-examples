@@ -7,5 +7,7 @@
   "pet_not_found_in_cqrs_view": "MongoDB CQRS ビューにペットが見つかりません。",
   "missing_pet_id": "URL パスにペット ID がありません。",
   "empty_id": "ペット ID を空にできません。",
-  "route_not_found": "ルートが見つかりません。"
+  "route_not_found": "ルートが見つかりません。",
+  "invalid_credentials": "メールアドレスまたはパスワードが無効です。",
+  "forbidden_role": "禁止されています：JWTのロールにこの操作の権限がありません。"
 }

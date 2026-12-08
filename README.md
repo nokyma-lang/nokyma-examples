@@ -11,14 +11,14 @@
 
 | Example | Highlights |
 | :--- | :--- |
-| [**`pet_shop/`**](pet_shop/) | CQRS REST API with PostgreSQL 16 (`unique PgTx` + auto-ROLLBACK + checked `PgCommitResult`), Transactional Outbox, MongoDB 7 read projections, multi-stage `ConfigCap` (`dev`/`staging`/`prod`), exact ISO 4217 multi-currency `/quote`, and 8-language `Accept-Language` error messages. |
+| [**`pet_shop/`**](pet_shop/) | Interactive browser Web UI (`http://localhost:8080`) + CQRS REST API with PostgreSQL 16 (`unique PgTx` + auto-ROLLBACK), Transactional Outbox, MongoDB 7 read projections, `POST /auth/login` HS256 JWT RBAC (`USER` vs `ADMIN`), multi-stage `ConfigCap` (`dev`/`staging`/`prod`), exact ISO 4217 `/quote`, and 8-language `Accept-Language` error messages. |
 | [**`signed_packages/`**](signed_packages/) | Supply-chain provenance with Ed25519 AST-anchored signatures and `nokyma.policy.json` (`allow_caps = ["PURE_COMPUTATION"]`). |
 | [**`aot_benchmarks/`**](aot_benchmarks/) | Native C11 AOT (`-O3`) numeric and Perceus zero-copy matrix benchmarks. |
 
 ## Quick Start
 
 ```bash
-# 1. Configure secrets and launch PetShop CQRS + PostgreSQL 16 + MongoDB 7 via Docker Compose
+# 1. Configure secrets and launch PetShop Web UI (http://localhost:8080) + CQRS API + PostgreSQL 16 + MongoDB 7
 cp .env.example .env   # Edit PG_PASS, MONGO_PASS, and API_SECRET (>=16 chars)
 docker compose up -d --build
 

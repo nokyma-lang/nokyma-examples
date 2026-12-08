@@ -21,6 +21,29 @@ fn extraer_http(res: HttpResult) -> String {
     }
 }
 
+fn extraer_jwt_login(res: HttpResult, label: String) -> String {
+    match res {
+        HttpResult::HttpOk(code, body) => {
+            assert(code == 200, "POST /auth/login (" + label + ") must return 200")
+            match json_parse(body) {
+                JsonParseResult::JsonOk(doc) => {
+                    let tok = jdoc_str_or(doc, "token", "")
+                    assert(tok.length > 0, "POST /auth/login (" + label + ") must return non-empty token")
+                    return tok
+                },
+                JsonParseResult::JsonInvalid(_e) => {
+                    assert(false, "POST /auth/login (" + label + ") returned invalid JSON")
+                    return ""
+                },
+            }
+        },
+        HttpResult::HttpErr(err) => {
+            assert(false, "POST /auth/login (" + label + ") HTTP error: " + err)
+            return ""
+        },
+    }
+}
+
 fn main() -> String {
     let env = env_sandbox(["PG_ENDPOINT", "PG_USER", "PG_PASS", "PG_DB", "MONGO_ENDPOINT", "MONGO_DB"])
     let pg_ep = env_get_or(env, "PG_ENDPOINT", "127.0.0.1:5432")
@@ -44,7 +67,6 @@ fn main() -> String {
 
     let secreto = "e2e-jwt-hs256-petshop-secret-key"
     let clk = clock_fixed(1770000000000)
-    let jwt_admin = jwt_sign_hs256(secreto, "e2e-admin", "ADMIN,WRITER", "pets:read,pets:write", 300, clk)
     let srv = http_listen(net, "127.0.0.1:0")
     let base_url = "http://" + http_listener_addr(srv)
 
@@ -53,40 +75,58 @@ fn main() -> String {
     sync {
         spawn loop_servidor_e2e(srv, pg, mongo, secreto, clk)
 
-        // 1. Healthcheck público
+        // 1. Healthcheck y lectura anónima pública (200)
         let r_health = http_get(net, base_url + "/health") |> extraer_http
+        let r_anon_list = http_get(net, base_url + "/pets") |> extraer_http
+        assert(str_starts_with(r_anon_list, "200:"), "Anonymous GET /pets must return 200")
 
-        // 1b. /admin/stats protegido por JWT + ADMIN: sin token -> 401
+        // 1b. Anónimo: /admin/stats y POST /pets sin token o con token falso -> 401
         let r_stats_unauth = http_get(net, base_url + "/admin/stats") |> extraer_http
         assert(str_starts_with(r_stats_unauth, "401:"), "/admin/stats must reject unauthenticated requests")
-
-        // 2. Seguridad: intento sin JWT válido -> 401
+        let r_anon_write = http_post_json(net, base_url + "/pets", "{\"id\":\"pet-luna\",\"name\":\"Luna\",\"category\":\"cat\",\"price\":120.5}", "") |> extraer_http
+        assert(str_starts_with(r_anon_write, "401:"), "Anonymous POST /pets must return 401")
         let r_unauth = http_post_json(net, base_url + "/pets", "{\"id\":\"pet-luna\",\"name\":\"Luna\",\"category\":\"cat\",\"price\":120.5}", "token-falso") |> extraer_http
         assert(str_starts_with(r_unauth, "401:"), "POST /pets must reject forged token")
+
+        // 2. Autenticación real vía POST /auth/login (credenciales inválidas -> 401, USER -> 200, ADMIN -> 200)
+        let r_login_bad = http_post_json(net, base_url + "/auth/login", "{\"email\":\"user@petshop.local\",\"password\":\"wrong-pass\"}", "") |> extraer_http
+        assert(str_starts_with(r_login_bad, "401:"), "POST /auth/login must reject invalid credentials")
+        let jwt_user = extraer_jwt_login(http_post_json(net, base_url + "/auth/login", "{\"email\":\"user@petshop.local\",\"password\":\"petshop-user-2026\"}", ""), "USER")
+        let jwt_admin = extraer_jwt_login(http_post_json(net, base_url + "/auth/login", "{\"email\":\"admin@petshop.local\",\"password\":\"petshop-admin-2026\"}", ""), "ADMIN")
 
         // 3. Rollback automático Perceus en unique PgTx: precio negativo (-50.0) tras INSERT previo -> 400 + ROLLBACK
         let r_bad = http_post_json(net, base_url + "/pets", "{\"id\":\"pet-ghost\",\"name\":\"Ghost\",\"category\":\"dog\",\"price\":-50.0}", jwt_admin) |> extraer_http
 
-        // 4. CREATE (POST /pets) -> escribe en PostgreSQL + outbox_events (published=false)
+        // 4. CREATE (POST /pets con ADMIN JWT) -> escribe en PostgreSQL + outbox_events (published=false)
         let r_create = http_post_json(net, base_url + "/pets", "{\"id\":\"pet-luna\",\"name\":\"Luna\",\"category\":\"cat\",\"price\":120.5,\"status\":\"available\"}", jwt_admin) |> extraer_http
-        assert(str_starts_with(r_create, "201:"), "POST /pets with valid JWT must succeed")
+        assert(str_starts_with(r_create, "201:"), "POST /pets with ADMIN JWT must succeed")
 
         // 5. Antes del Outbox Relay, MongoDB aún no tiene la proyección CQRS -> 404
         let r_before_flush = http_get(net, base_url + "/pets/pet-luna") |> extraer_http
 
-        // 6. Disparamos Outbox Relay (POST /outbox/flush) -> proyecta a MongoDB `pets_view`
+        // 6. Disparamos Outbox Relay (POST /outbox/flush con ADMIN JWT) -> proyecta a MongoDB `pets_view`
         let r_flush_1 = http_post_json(net, base_url + "/outbox/flush", "{}", jwt_admin) |> extraer_http
 
-        // 7. READ (GET /pets/pet-luna) desde MongoDB CQRS -> 200 con Luna
-        let r_read_1 = http_get(net, base_url + "/pets/pet-luna") |> extraer_http
-        assert(str_starts_with(r_read_1, "200:"), "GET /pets/pet-luna must return projected view")
+        // 6b. /admin/stats con ADMIN JWT -> 200
+        let r_stats_admin = http_request(net, "GET", base_url + "/admin/stats", "", jwt_admin) |> extraer_http
+        assert(str_starts_with(r_stats_admin, "200:"), "GET /admin/stats with ADMIN JWT must return 200")
 
-        // 8. UPDATE (PUT /pets/pet-luna) + Outbox Flush + READ actualizado desde MongoDB
+        // 7. Perfil USER JWT: lectura y cotización (200), escritura y /admin/stats (403 Forbidden)
+        let r_user_read = http_request(net, "GET", base_url + "/pets/pet-luna", "", jwt_user) |> extraer_http
+        assert(str_starts_with(r_user_read, "200:"), "GET /pets/pet-luna with USER JWT must return 200")
+        let r_user_quote = http_request(net, "GET", base_url + "/pets/pet-luna/quote?currency=USD", "", jwt_user) |> extraer_http
+        assert(str_starts_with(r_user_quote, "200:"), "GET /pets/pet-luna/quote with USER JWT must return 200")
+        let r_user_write = http_post_json(net, base_url + "/pets", "{\"id\":\"pet-nope\",\"name\":\"Nope\",\"category\":\"dog\",\"price\":50.0}", jwt_user) |> extraer_http
+        assert(str_starts_with(r_user_write, "403:"), "POST /pets with USER JWT must return 403")
+        let r_user_stats = http_request(net, "GET", base_url + "/admin/stats", "", jwt_user) |> extraer_http
+        assert(str_starts_with(r_user_stats, "403:"), "GET /admin/stats with USER JWT must return 403")
+
+        // 8. UPDATE (PUT /pets/pet-luna con ADMIN JWT) + Outbox Flush + READ actualizado desde MongoDB
         let r_update = http_put_json(net, base_url + "/pets/pet-luna", "{\"name\":\"Luna Adoptada\",\"category\":\"cat\",\"price\":150.0,\"status\":\"adopted\"}", jwt_admin) |> extraer_http
         let r_flush_2 = http_post_json(net, base_url + "/outbox/flush", "{}", jwt_admin) |> extraer_http
         let r_list = http_get(net, base_url + "/pets") |> extraer_http
 
-        // 9. DELETE (DELETE /pets/pet-luna) + Outbox Flush + READ 404 en MongoDB
+        // 9. DELETE (DELETE /pets/pet-luna con ADMIN JWT) + Outbox Flush + READ 404 en MongoDB
         let r_delete = http_delete(net, base_url + "/pets/pet-luna", jwt_admin) |> extraer_http
         let r_flush_3 = http_post_json(net, base_url + "/outbox/flush", "{}", jwt_admin) |> extraer_http
         let r_after_del = http_get(net, base_url + "/pets/pet-luna") |> extraer_http
@@ -95,7 +135,7 @@ fn main() -> String {
         // 10. Apagado limpio del servidor HTTP
         let r_stop = http_post_json(net, base_url + "/__shutdown", "{}", jwt_admin) |> extraer_http
 
-        resumen = r_health + " | " + r_stats_unauth + " | " + r_unauth + " | " + r_bad + " | " + r_create + " | " + r_before_flush + " | " + r_flush_1 + " | " + r_read_1 + " | " + r_update + " | " + r_list + " | " + r_delete + " | " + r_after_del + " | " + r_stop
+        resumen = r_health + " | " + r_stats_unauth + " | " + r_login_bad + " | " + r_bad + " | " + r_create + " | " + r_before_flush + " | " + r_flush_1 + " | " + r_stats_admin + " | " + r_user_read + " | " + r_user_quote + " | " + r_user_write + " | " + r_user_stats + " | " + r_update + " | " + r_list + " | " + r_delete + " | " + r_after_del + " | " + r_stop
     }
 
     let ghost_rows = pg_query_doc(pg, "SELECT id FROM pets WHERE id = $1", ["pet-ghost"])

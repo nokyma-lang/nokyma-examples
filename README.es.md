@@ -10,14 +10,15 @@ Aplicaciones escaparate escritas en **Nokyma (`.nk`)** que consumen binarios fij
 
 | Ejemplo | Aspectos Destacados |
 | :--- | :--- |
-| [**`pet_shop/`**](pet_shop/) | API REST CQRS completa con PostgreSQL 16 (`unique PgTx` + auto-ROLLBACK), Transactional Outbox, proyecciones de lectura en MongoDB 7, `ConfigCap` multi-entorno (`dev`/`staging`/`prod`), cotización multi-divisa ISO 4217 `/quote` y errores localizados en 8 idiomas vía `Accept-Language`. |
+| [**`pet_shop/`**](pet_shop/) | Web UI interactiva (`http://localhost:8080`) + API REST CQRS con PostgreSQL 16 (`unique PgTx` + auto-ROLLBACK), Transactional Outbox, proyecciones de lectura en MongoDB 7, `POST /auth/login` JWT HS256 RBAC (`USER` vs `ADMIN`), `ConfigCap` multi-entorno (`dev`/`staging`/`prod`), cotización ISO 4217 `/quote` y errores en 8 idiomas vía `Accept-Language`. |
 | [**`signed_packages/`**](signed_packages/) | Seguridad *supply-chain* con firmas Ed25519 (RFC 8032) ancladas al AST y política `nokyma.policy.json` (`allow_caps = ["PURE_COMPUTATION"]`). |
 | [**`aot_benchmarks/`**](aot_benchmarks/) | Benchmarks numéricos y matriciales Perceus cero-copia con compilación nativa AOT (`-O3` SIMD). |
 
 ## Inicio Rápido
 
 ```bash
-# 1. Levantar PetShop CQRS + PostgreSQL 16 + MongoDB 7 con Docker Compose
+# 1. Configurar secretos y levantar PetShop Web UI (http://localhost:8080) + API CQRS + PostgreSQL 16 + MongoDB 7
+cp .env.example .env   # Edita PG_PASS, MONGO_PASS y API_SECRET (>=16 chars)
 docker compose up -d --build
 
 # 2. O ejecutar directamente con el binario local `nokymac`
