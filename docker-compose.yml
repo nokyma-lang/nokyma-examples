@@ -41,6 +41,9 @@ services:
       NOKYMA_CONFIG_DIR: /app/pet_shop/config
       PG_PASS: ${PG_PASS:?Set PG_PASS in .env before starting}
       API_SECRET: ${API_SECRET:?Set API_SECRET (>=16 chars) in .env before starting}
+      MONGO_USER: ${MONGO_USER:-nokyma}
+      MONGO_PASSWORD: ${MONGO_PASS:?Set MONGO_PASS in .env before starting}
+      MONGO_AUTH_DB: ${MONGO_AUTH_DB:-admin}
       NOKYMA_CFG__postgres__endpoint: postgres:5432
       NOKYMA_CFG__mongodb__endpoint: mongodb:27017
       NOKYMA_CFG__http__bind_addr: 0.0.0.0:8080

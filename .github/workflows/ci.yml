@@ -40,6 +40,9 @@ jobs:
           --health-retries=15
       mongodb:
         image: mongo:7
+        env:
+          MONGO_INITDB_ROOT_USERNAME: nokyma
+          MONGO_INITDB_ROOT_PASSWORD: nokyma_secret_mongo_password
         ports:
           - 27017:27017
         options: >-
@@ -82,10 +85,13 @@ jobs:
           fi
           echo "OK: prod stage rejected missing/default example secrets"
 
-      - name: Run PetShop CQRS End-to-End verification
+      - name: Run PetShop CQRS End-to-End verification (MongoDB authentication required)
         env:
           PG_ENDPOINT: "127.0.0.1:5432"
           MONGO_ENDPOINT: "127.0.0.1:27017"
+          MONGO_USER: nokyma
+          MONGO_PASSWORD: nokyma_secret_mongo_password
+          MONGO_AUTH_DB: admin
         run: nokymac run pet_shop/e2e_verify.nk
 
       - name: Verify Ed25519 Signed Packages & Native AOT (-O3)
