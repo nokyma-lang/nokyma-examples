@@ -106,6 +106,16 @@ jobs:
             nokymac run "$f"
           done
 
+      - name: Resolve architecture-specific nokymac release checksum
+        id: nokymac
+        run: |
+          ARCHIVE="nokymac-${NOKYMA_VERSION}-${{ matrix.rust_target }}.tar.gz"
+          BASE_URL="https://github.com/nokyma-lang/nokyma/releases/download/${NOKYMA_VERSION}"
+          curl -fsSL "${BASE_URL}/${ARCHIVE}.sha256" -o /tmp/nokymac.sha256
+          SHA="$(awk 'NR == 1 {print $1}' /tmp/nokymac.sha256)"
+          test -n "$SHA"
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+
       - name: Validate Docker Compose and build target-native image
         env:
           PG_PASS: ci_dummy_pg
@@ -113,5 +123,9 @@ jobs:
           API_SECRET: ci_dummy_api_secret_16
         run: |
           docker compose config -q
-          docker build --platform linux/${{ matrix.arch }} -t nokyma-examples-ci .
+          docker build \\
+            --platform linux/${{ matrix.arch }} \\
+            --build-arg NOKYMA_SHA256_AMD64="${{ matrix.arch == 'amd64' && steps.nokymac.outputs.sha256 || '' }}" \\
+            --build-arg NOKYMA_SHA256_ARM64="${{ matrix.arch == 'arm64' && steps.nokymac.outputs.sha256 || '' }}" \\
+            -t nokyma-examples-ci .
           docker run --rm --platform linux/${{ matrix.arch }} --entrypoint /usr/local/bin/nokymac nokyma-examples-ci version --json
