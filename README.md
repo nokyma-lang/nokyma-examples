@@ -5,13 +5,18 @@
 # Nokyma Official Examples (`nokyma-examples` — Technical Preview)
 
 > [!WARNING]
-> **Status: Technical Preview (Pre-Audit).** These showcase applications consume pinned `nokymac` binaries (`v1.1.0`, SHA-256 verified) from [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma/releases). In `staging` and `prod`, `pet_shop/server.nk` enforces **fail-closed secret validation** and refuses to start with empty or example credentials.
+> **Status: Technical Preview (Pre-Audit).** These showcase applications consume pinned `nokymac` binaries (`v1.1.2`, SHA-256 verified) from [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma/releases). In `staging` and `prod`, `pet_shop/server.nk` enforces **fail-closed secret validation** (rejecting empty, default, and `.env.example` placeholder credentials) and disables demo login accounts in `prod`.
 
 ## Included Showcases
 
 | Example | Highlights |
 | :--- | :--- |
-| [**`pet_shop/`**](pet_shop/) | Interactive browser Web UI (`http://localhost:8080`) + CQRS REST API with PostgreSQL 16 (`unique PgTx` + auto-ROLLBACK), Transactional Outbox, MongoDB 7 read projections, `POST /auth/login` HS256 JWT RBAC (`USER` vs `ADMIN`), multi-stage `ConfigCap` (`dev`/`staging`/`prod`), exact ISO 4217 `/quote`, and 8-language `Accept-Language` error messages. |
+| [**`pet_shop/`**](pet_shop/) | Interactive browser Web UI (`http://localhost:8080`) + CQRS REST API with PostgreSQL 16 (`unique PgTx` + auto-ROLLBACK), integer `price_cents`, Transactional Outbox, MongoDB 7 read projections, `POST /auth/login` HS256 JWT RBAC (dev/staging demo accounts disabled in `prod`), `ConfigCap` (`dev`/`staging`/`prod`), exact ISO 4217 `/quote`, and 8-language `Accept-Language` error messages. |
+| [**`golden_crud/`**](golden_crud/) | Minimal HTTP CRUD + JSON validation using generic `Result[T, E]`, `?`, `Money`, and `std/http_router.nk`. |
+| [**`golden_tx/`**](golden_tx/) | Transactional PostgreSQL ledger loading `migrations/001_init.sql`, generic `Result[String, String]`, `?`, and Perceus auto-ROLLBACK. |
+| [**`golden_validation/`**](golden_validation/) | Declarative inline validation with `std/validation.nk`, pipelines, and custom ADTs. |
+| [**`golden_workers/`**](golden_workers/) | Structured concurrency (`sync`/`spawn`) with typed `JobMsg` ADT over `Channel[JobMsg]`. |
+| [**`concurrency_pool/`**](concurrency_pool/) | Bounded multi-threaded fan-out/fan-in worker pool using typed `JobMsg` ADT (VM & Native AOT pthreads). |
 | [**`signed_packages/`**](signed_packages/) | Supply-chain provenance with Ed25519 AST-anchored signatures and `nokyma.policy.json` (`allow_caps = ["PURE_COMPUTATION"]`). |
 | [**`aot_benchmarks/`**](aot_benchmarks/) | Native C11 AOT (`-O3`) numeric and Perceus zero-copy matrix benchmarks. |
 

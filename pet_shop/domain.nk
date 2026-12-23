@@ -1,19 +1,19 @@
-/// Precio estrictamente positivo para cualquier mascota registrada en el catálogo.
-type PrecioMascota = Float where value > 0.0
+/// Precio estrictamente positivo en céntimos enteros ISO 4217 (sin Float para dinero).
+type PrecioMascota = Int where value > 0
 
 /// Nombre no vacío verificado por contrato estático/dinámico.
 type NombreMascota = String where value.length > 0
 
 /// Entidad canónica del dominio PetShop compartida entre el modelo relacional (PG) y la vista CQRS (MongoDB).
 /// ```nokyma
-/// let m = Mascota { id: "pet-1", name: "Luna", category: "cat", price: 95.0, status: "available" }
+/// let m = Mascota { id: "pet-1", name: "Luna", category: "cat", price_cents: 9500, status: "available" }
 /// let canon = serializar_mascota_vista(m)
 /// ```
 struct Mascota {
     id: String,
     name: String,
     category: String,
-    price: Float,
+    price_cents: Int,
     status: String
 }
 
@@ -40,7 +40,7 @@ struct AdminStats {
 /// Cotización multi-divisa exacta ISO 4217 formateada por locale (`GET /pets/{id}/quote?currency=EUR`).
 struct PetQuote {
     id: String,
-    price: Float,
+    price_cents: Int,
     currency: String,
     formatted: String,
     locale: String
@@ -106,12 +106,12 @@ interface QueryViewPets {
     fn listar_catalogo(borrow self: Self) -> String
 }
 
-/// Valida que un importe cumpla el tipo refinado `PrecioMascota` (`> 0.0`).
+/// Valida que un importe en céntimos cumpla el tipo refinado `PrecioMascota` (`> 0`).
 /// ```nokyma
-/// let p = validar_precio_dominio(49.99)
+/// let p = validar_precio_dominio(4999)
 /// ```
-fn validar_precio_dominio(p: PrecioMascota) -> Float
-    ensures result > 0.0
+fn validar_precio_dominio(p: PrecioMascota) -> Int
+    ensures result > 0
 {
     return p
 }

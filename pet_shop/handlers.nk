@@ -4,7 +4,7 @@ import "domain.nk"
 import "create_pet.nk"
 import "outbox_relay.nk"
 
-/// Translates an HTTP error key from `pet_shop/i18n/<lang>.json` (with deterministic fallback to `en`).
+/// Translates an HTTP error key from `pet_shop/i18n/<lang>.json` with deterministic fallback to `en.json`.
 fn traducir_error_api(code: String, lang: String) -> String {
     let fs_i18n = fs_readonly(fs_sandbox("pet_shop/i18n"))
     let ruta_cat = lang + ".json"
@@ -12,14 +12,33 @@ fn traducir_error_api(code: String, lang: String) -> String {
         let raw = fs_read_text(fs_i18n, ruta_cat)
         match json_parse(raw) {
             JsonParseResult::JsonOk(doc) => {
-                return jdoc_str_or(doc, code, code)
+                let localized = jdoc_str_or(doc, code, "")
+                if localized.length > 0 {
+                    return localized
+                }
             },
-            JsonParseResult::JsonInvalid(_e) => {
-                return code
+            JsonParseResult::JsonInvalid(_e) => {},
+        }
+    }
+    if (lang != "en") and fs_exists(fs_i18n, "en.json") {
+        let raw_en = fs_read_text(fs_i18n, "en.json")
+        match json_parse(raw_en) {
+            JsonParseResult::JsonOk(doc_en) => {
+                return jdoc_str_or(doc_en, code, code)
             },
+            JsonParseResult::JsonInvalid(_e) => {},
         }
     }
     return code
+}
+
+/// Parses a `COUNT(*) AS cnt` result row from `pg_query_doc` without scanning full tables in memory.
+fn extraer_pg_count(borrow doc: JsonDoc) -> Int {
+    if jdoc_len(doc) == 0 {
+        return 0
+    }
+    let row = jdoc_at(doc, 0)
+    return jdoc_int_or(row, "cnt", 0)
 }
 
 /// Responde un error HTTP estructurado y localizado según `Accept-Language`.
@@ -107,8 +126,12 @@ fn atender_peticion_rest(
                 return true
             }
 
-            // 1a. Autenticación pública (`POST /auth/login`) -> emite JWT HS256 para USER o ADMIN
+            // 1a. Autenticación demo (`POST /auth/login`) -> deshabilitada en `prod` (fail-closed)
             if (metodo == "POST") and route_match("/auth/login", ruta) {
+                if stage == "prod" {
+                    responder_error_i18n(reply, 403, "demo_login_disabled_in_prod", lang)
+                    return true
+                }
                 match json_parse(cuerpo) {
                     JsonParseResult::JsonInvalid(_motivo) => {
                         responder_error_i18n(reply, 400, "invalid_json", lang)
@@ -144,7 +167,7 @@ fn atender_peticion_rest(
                 return true
             }
 
-            // 1b. Métricas CQRS en vivo (protegido por JWT HS256 + rol ADMIN)
+            // 1b. Métricas CQRS en vivo (protegido por JWT HS256 + rol ADMIN; usa COUNT(*) en PostgreSQL)
             if (metodo == "GET") and route_match("/admin/stats", ruta) {
                 let auth_code = verificar_jwt_rbac(token, secreto, clk, "ADMIN")
                 if auth_code != 200 {
@@ -152,8 +175,8 @@ fn atender_peticion_rest(
                     responder_error_i18n(reply, auth_code, err_key, lang)
                     return true
                 }
-                let pg_rows = pg_query_doc(repo_cmd.pg, "SELECT id FROM pets", [])
-                let outbox_rows = pg_query_doc(repo_cmd.pg, "SELECT id FROM outbox_events WHERE published = FALSE", [])
+                let pg_count_doc = pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets", [])
+                let outbox_count_doc = pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE", [])
                 let mongo_raw = vista_qry.listar_catalogo()
                 let mut mongo_count = 0
                 match json_parse(mongo_raw) {
@@ -165,9 +188,9 @@ fn atender_peticion_rest(
                     },
                 }
                 reply |> http_json(200, AdminStats {
-                    pets_pg: jdoc_len(pg_rows),
+                    pets_pg: extraer_pg_count(pg_count_doc),
                     pets_view: mongo_count,
-                    outbox_pending: jdoc_len(outbox_rows),
+                    outbox_pending: extraer_pg_count(outbox_count_doc),
                     stage: stage
                 })
                 return true
@@ -192,16 +215,15 @@ fn atender_peticion_rest(
                 }
                 match json_parse(doc_raw) {
                     JsonParseResult::JsonOk(pdoc) => {
-                        let price_f = jdoc_float(pdoc, "price")
+                        let base_minor = jdoc_int(pdoc, "price_cents")
                         let target_cur = map_get_or(query, "currency", "EUR")
-                        let base_minor = to_int(price_f * 100.0 + 0.5)
                         let base_eur = money_from_minor(base_minor, "EUR")
                         let converted = money_convert(base_eur, tasa_desde_eur(target_cur), target_cur)
                         let loc_tag = if accept_lang.length > 0 { accept_lang } else { lang }
                         let formatted = money_format(loc_tag, converted, "symbol")
                         reply |> http_json(200, PetQuote {
                             id: qid,
-                            price: price_f,
+                            price_cents: base_minor,
                             currency: money_currency(converted),
                             formatted: formatted,
                             locale: loc_tag
@@ -230,22 +252,28 @@ fn atender_peticion_rest(
                 return true
             }
 
-            // 3. Autenticación JWT HS256 + RBAC (`WRITER` o `ADMIN`) para todos los comandos de escritura
-            let write_auth = verificar_jwt_rbac(token, secreto, clk, "WRITER")
-            if write_auth != 200 {
-                let err_key = if write_auth == 403 { "forbidden_role" } else { "unauthorized_token" }
-                responder_error_i18n(reply, write_auth, err_key, lang)
-                return true
-            }
-
-            // Endpoint de apagado limpio: estrictamente deshabilitado en `prod`
+            // Endpoint de apagado limpio: solo ADMIN y estrictamente deshabilitado en `prod`
             if (metodo == "POST") and route_match("/__shutdown", ruta) {
+                let admin_auth = verificar_jwt_rbac(token, secreto, clk, "ADMIN")
+                if admin_auth != 200 {
+                    let err_key = if admin_auth == 403 { "forbidden_role" } else { "unauthorized_token" }
+                    responder_error_i18n(reply, admin_auth, err_key, lang)
+                    return true
+                }
                 if stage == "prod" {
                     responder_error_i18n(reply, 403, "shutdown_disabled_in_prod", lang)
                     return true
                 }
                 reply |> http_json(200, ShutdownAck { shutdown: true })
                 return false
+            }
+
+            // 3. Autenticación JWT HS256 + RBAC (`WRITER` o `ADMIN`) para todos los comandos de escritura
+            let write_auth = verificar_jwt_rbac(token, secreto, clk, "WRITER")
+            if write_auth != 200 {
+                let err_key = if write_auth == 403 { "forbidden_role" } else { "unauthorized_token" }
+                responder_error_i18n(reply, write_auth, err_key, lang)
+                return true
             }
 
             if (metodo == "POST") and route_match("/outbox/flush", ruta) {

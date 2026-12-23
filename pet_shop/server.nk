@@ -8,9 +8,16 @@ fn main() -> String {
     let env = env_sandbox([
         "NOKYMA_STAGE",
         "NOKYMA_CONFIG_DIR",
+        "PG_USER",
+        "PG_DB",
         "PG_PASS",
         "API_SECRET",
+        "MONGO_USER",
+        "MONGO_PASSWORD",
+        "MONGO_AUTH_DB",
         "NOKYMA_CFG__postgres__endpoint",
+        "NOKYMA_CFG__postgres__user",
+        "NOKYMA_CFG__postgres__database",
         "NOKYMA_CFG__mongodb__endpoint",
         "NOKYMA_CFG__http__bind_addr",
         "NOKYMA_CFG__outbox__auto_relay"
@@ -31,15 +38,17 @@ fn main() -> String {
     let auto_relay = config_bool(cfg, "outbox.auto_relay")
     let batch_size = config_int(cfg, "outbox.batch_size")
 
-    // Fail-closed en staging/prod: jamás usar secretos de ejemplo o vacíos fuera de dev
+    // Fail-closed en staging/prod: jamás usar secretos de ejemplo, placeholders o vacíos fuera de dev
     let raw_pg_pass = env_get_or(env, "PG_PASS", "")
     let raw_secret = env_get_or(env, "API_SECRET", "")
 
     if stage != "dev" {
         assert(raw_pg_pass.length > 0, "FATAL: PG_PASS must be explicitly set in staging/prod")
         assert(raw_pg_pass != "nokyma_secret_pg_password", "FATAL: default example PG_PASS is forbidden in staging/prod")
+        assert(not str_starts_with(raw_pg_pass, "replace-with-"), "FATAL: placeholder PG_PASS from .env.example is forbidden in staging/prod")
         assert(raw_secret.length >= 16, "FATAL: API_SECRET must be at least 16 chars in staging/prod")
         assert(raw_secret != "nokyma-petshop-hmac-secret-2026", "FATAL: default example API_SECRET is forbidden in staging/prod")
+        assert(not str_starts_with(raw_secret, "replace-with-"), "FATAL: placeholder API_SECRET from .env.example is forbidden in staging/prod")
     }
 
     let pg_pass = if raw_pg_pass.length > 0 { raw_pg_pass } else { "nokyma_secret_pg_password" }

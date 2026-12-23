@@ -67,6 +67,9 @@ jobs:
           sudo install -m 0755 /tmp/nokyma-pkg/nokymac /usr/local/bin/nokymac
           nokymac version --json
 
+      - name: Check examples hygiene & documentation parity
+        run: python3 scripts/check_examples_hygiene.py
+
       - name: Validate multi-stage PetShop configurations (dev, staging, prod)
         run: |
           nokymac check-config pet_shop/config dev
@@ -79,11 +82,15 @@ jobs:
             echo "ERROR: prod stage accepted default example secrets!"
             exit 1
           fi
+          if NOKYMA_STAGE=prod PG_PASS=replace-with-strong-postgres-password API_SECRET=replace-with-strong-32-char-api-secret nokymac run pet_shop/server.nk; then
+            echo "ERROR: prod stage accepted .env.example placeholder secrets!"
+            exit 1
+          fi
           if NOKYMA_STAGE=prod nokymac run pet_shop/server.nk; then
             echo "ERROR: prod stage started with empty secrets!"
             exit 1
           fi
-          echo "OK: prod stage rejected missing/default example secrets"
+          echo "OK: prod stage rejected missing/default/placeholder secrets"
 
       - name: Run PetShop CQRS End-to-End verification (MongoDB authentication required)
         env:
@@ -94,6 +101,9 @@ jobs:
           MONGO_AUTH_DB: admin
         run: nokymac run pet_shop/e2e_verify.nk
 
+      - name: Run PetShop enterprise unit tests
+        run: nokymac test pet_shop/enterprise_v1.nk
+
       - name: Verify Ed25519 Signed Packages & Native AOT (-O3)
         run: |
           nokymac pkg verify signed_packages/vendor/pure_pricing/lib.nk --allow-caps PURE_COMPUTATION
@@ -101,12 +111,14 @@ jobs:
           /tmp/cotizador_ci
           nokymac build --native -o /tmp/fib_ci aot_benchmarks/fib_collatz.nk
           /tmp/fib_ci
+          nokymac build --native -o /tmp/matmul_ci aot_benchmarks/matmul_simd.nk
+          /tmp/matmul_ci
 
-      - name: Verify Canonical Golden-Path Examples
+      - name: Verify Canonical Golden-Path Examples & Concurrency Pool
         env:
           PG_ENDPOINT: "127.0.0.1:5432"
         run: |
-          for f in golden_crud/main.nk golden_tx/main.nk golden_validation/main.nk golden_workers/main.nk; do
+          for f in golden_crud/main.nk golden_tx/main.nk golden_validation/main.nk golden_workers/main.nk concurrency_pool/main.nk; do
             nokymac fmt --check "$f"
             nokymac check "$f"
             nokymac run "$f"
