@@ -7,34 +7,36 @@ struct Item {
     formatted_price: String
 }
 
-fn parse_json_doc(body: String) -> Result[JsonDoc, String] {
+type Outcome[T, E] = Ok(T) | Err(E)
+
+fn parse_json_doc(body: String) -> Outcome[JsonDoc, String] {
     match json_parse(body) {
         JsonParseResult::JsonOk(d) => {
-            return Result::Ok(d)
+            return Outcome::Ok(d)
         },
         JsonParseResult::JsonInvalid(e) => {
-            return Result::Err(e)
+            return Outcome::Err(e)
         }
     }
 }
 
-fn parse_price_cents(doc: JsonDoc) -> Result[Int, String] {
+fn parse_price_cents(doc: JsonDoc) -> Outcome[Int, String] {
     let cents = jdoc_int(doc, "price_cents")
     if cents <= 0 {
-        return Result::Err("price_cents must be positive")
+        return Outcome::Err("price_cents must be positive")
     }
-    return Result::Ok(cents)
+    return Outcome::Ok(cents)
 }
 
-fn build_item(id: String, body: String, locale: String) -> Result[Item, String] {
+fn build_item(id: String, body: String, locale: String) -> Outcome[Item, String] {
     let doc = parse_json_doc(body)?
     let name = jdoc_str_or(doc, "name", "")
     if name.length == 0 {
-        return Result::Err("name is required")
+        return Outcome::Err("name is required")
     }
     let cents = parse_price_cents(doc)?
     let amount = money_from_minor(cents, "EUR")
-    return Result::Ok(Item { id: id, name: name, price_cents: cents, formatted_price: money_format(locale, amount, "symbol") })
+    return Outcome::Ok(Item { id: id, name: name, price_cents: cents, formatted_price: money_format(locale, amount, "symbol") })
 }
 
 task serve_once(srv: HttpListener) {
@@ -50,10 +52,10 @@ task serve_once(srv: HttpListener) {
                     "en-US"
                 })
                 match build_item(id, body, locale) {
-                    Result::Ok(item) => {
+                    Outcome::Ok(item) => {
                         reply |> http_json(201, item)
                     },
-                    Result::Err(msg) => {
+                    Outcome::Err(msg) => {
                         let _ = http_respond(reply, 400, msg)
                     }
                 }
