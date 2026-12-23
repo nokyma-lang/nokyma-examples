@@ -7,40 +7,34 @@ struct Item {
     formatted_price: String
 }
 
-type DocResult = Ok(JsonDoc) | Err(String)
-
-type CentsResult = Ok(Int) | Err(String)
-
-type ItemResult = Ok(Item) | Err(String)
-
-fn parse_json_doc(body: String) -> DocResult {
+fn parse_json_doc(body: String) -> Result[JsonDoc, String] {
     match json_parse(body) {
         JsonParseResult::JsonOk(d) => {
-            return DocResult::Ok(d)
+            return Result::Ok(d)
         },
         JsonParseResult::JsonInvalid(e) => {
-            return DocResult::Err(e)
+            return Result::Err(e)
         }
     }
 }
 
-fn parse_price_cents(doc: JsonDoc) -> CentsResult {
+fn parse_price_cents(doc: JsonDoc) -> Result[Int, String] {
     let cents = jdoc_int(doc, "price_cents")
     if cents <= 0 {
-        return CentsResult::Err("price_cents must be positive")
+        return Result::Err("price_cents must be positive")
     }
-    return CentsResult::Ok(cents)
+    return Result::Ok(cents)
 }
 
-fn build_item(id: String, body: String, locale: String) -> ItemResult {
+fn build_item(id: String, body: String, locale: String) -> Result[Item, String] {
     let doc = parse_json_doc(body)?
     let name = jdoc_str_or(doc, "name", "")
     if name.length == 0 {
-        return ItemResult::Err("name is required")
+        return Result::Err("name is required")
     }
     let cents = parse_price_cents(doc)?
     let amount = money_from_minor(cents, "EUR")
-    return ItemResult::Ok(Item { id: id, name: name, price_cents: cents, formatted_price: money_format(locale, amount, "symbol") })
+    return Result::Ok(Item { id: id, name: name, price_cents: cents, formatted_price: money_format(locale, amount, "symbol") })
 }
 
 task serve_once(srv: HttpListener) {
@@ -56,10 +50,10 @@ task serve_once(srv: HttpListener) {
                     "en-US"
                 })
                 match build_item(id, body, locale) {
-                    ItemResult::Ok(item) => {
+                    Result::Ok(item) => {
                         reply |> http_json(201, item)
                     },
-                    ItemResult::Err(msg) => {
+                    Result::Err(msg) => {
                         let _ = http_respond(reply, 400, msg)
                     }
                 }

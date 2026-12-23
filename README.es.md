@@ -4,13 +4,18 @@
 
 # Ejemplos Oficiales de Nokyma (`nokyma-examples`)
 
-Aplicaciones escaparate escritas en **Nokyma (`.nk`)** que consumen binarios fijados de `nokymac` (`v1.1.0`, verificados con SHA-256) desde [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma/releases) exactamente igual que un equipo externo.
+Aplicaciones escaparate escritas en **Nokyma (`.nk`)** que consumen binarios fijados de `nokymac` (`v1.1.2`, verificados con SHA-256) desde [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma/releases) exactamente igual que un equipo externo.
 
 ## Aplicaciones Incluidas
 
 | Ejemplo | Aspectos Destacados |
 | :--- | :--- |
-| [**`pet_shop/`**](pet_shop/) | Web UI interactiva (`http://localhost:8080`) + API REST CQRS con PostgreSQL 16 (`unique PgTx` + auto-ROLLBACK), Transactional Outbox, proyecciones de lectura en MongoDB 7, `POST /auth/login` JWT HS256 RBAC (`USER` vs `ADMIN`), `ConfigCap` multi-entorno (`dev`/`staging`/`prod`), cotización ISO 4217 `/quote` y errores en 8 idiomas vía `Accept-Language`. |
+| [**`pet_shop/`**](pet_shop/) | Web UI interactiva (`http://localhost:8080`) + API REST CQRS con PostgreSQL 16 (`unique PgTx` + auto-ROLLBACK), `price_cents` entero, Transactional Outbox, proyecciones MongoDB 7, `POST /auth/login` JWT HS256 RBAC (cuentas demo deshabilitadas en `prod`), `ConfigCap` (`dev`/`staging`/`prod`), cotización ISO 4217 `/quote` y errores en 8 idiomas vía `Accept-Language`. |
+| [**`golden_crud/`**](golden_crud/) | CRUD HTTP mínimo con `Result[T, E]`, `?`, `Money` y `std/http_router.nk`. |
+| [**`golden_tx/`**](golden_tx/) | Transacciones PostgreSQL cargando `migrations/001_init.sql`, `Result[String, String]`, `?` y auto-ROLLBACK con Perceus. |
+| [**`golden_validation/`**](golden_validation/) | Validación declarativa con `std/validation.nk`, pipelines y ADTs propios. |
+| [**`golden_workers/`**](golden_workers/) | Concurrencia estructurada (`sync`/`spawn`) con ADT `JobMsg` tipado sobre `Channel[JobMsg]`. |
+| [**`concurrency_pool/`**](concurrency_pool/) | Pool fan-out/fan-in acotado multihilo con ADT `JobMsg` tipado (VM y Nativo AOT pthreads). |
 | [**`signed_packages/`**](signed_packages/) | Seguridad *supply-chain* con firmas Ed25519 (RFC 8032) ancladas al AST y política `nokyma.policy.json` (`allow_caps = ["PURE_COMPUTATION"]`). |
 | [**`aot_benchmarks/`**](aot_benchmarks/) | Benchmarks numéricos y matriciales Perceus cero-copia con compilación nativa AOT (`-O3` SIMD). |
 

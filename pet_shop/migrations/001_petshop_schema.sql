@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS pets (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     category TEXT NOT NULL,
-    price DOUBLE PRECISION NOT NULL CHECK (price > 0),
+    price_cents BIGINT NOT NULL CHECK (price_cents > 0),
     status TEXT NOT NULL
 );
 

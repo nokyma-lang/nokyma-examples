@@ -377,7 +377,8 @@
         const id = String(p._id || p.id || "");
         const name = String(p.name || "");
         const category = String(p.category || "");
-        const price = Number(p.price || 0).toFixed(2);
+        const cents = Number(p.price_cents || 0);
+        const price = (cents / 100).toFixed(2);
         const status = String(p.status || "");
         return `<tr>
           <td><code>${escapeHtml(id)}</code></td>
@@ -427,7 +428,7 @@
         id: document.getElementById("petId").value.trim(),
         name: document.getElementById("petName").value.trim(),
         category: document.getElementById("petCategory").value.trim(),
-        price: parseFloat(document.getElementById("petPrice").value),
+        price_cents: Math.round(parseFloat(document.getElementById("petPrice").value || "0") * 100),
         status: document.getElementById("petStatus").value
       };
       const r = await apiFetch("POST", "/pets", payload);
@@ -443,7 +444,7 @@
       const payload = {
         name: document.getElementById("petName").value.trim(),
         category: document.getElementById("petCategory").value.trim(),
-        price: parseFloat(document.getElementById("petPrice").value),
+        price_cents: Math.round(parseFloat(document.getElementById("petPrice").value || "0") * 100),
         status: document.getElementById("petStatus").value
       };
       const r = await apiFetch("PUT", `/pets/${encodeURIComponent(id)}`, payload);
@@ -474,7 +475,7 @@
         id: "pet-rbac-probe",
         name: "RBAC Probe",
         category: "cat",
-        price: 99.0,
+        price_cents: 9900,
         status: "available"
       });
     }
