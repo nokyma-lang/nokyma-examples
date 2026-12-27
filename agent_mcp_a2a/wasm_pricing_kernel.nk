@@ -1,0 +1,22 @@
+/// Pure deterministic integer-cent pricing kernel targeting WebAssembly 1.0 (`nokymac build --target wasm`).
+/// Zero ambient capabilities, deterministic `__nokyma_steps` fuel metering.
+
+fn quote_price_cents(base_cents: Int, tax_bps: Int) -> Int {
+    return base_cents + (base_cents * tax_bps) / 10000
+}
+
+fn batch_total_cents(units: Int, unit_cents: Int, tax_bps: Int) -> Int {
+    let mut i = 0
+    let mut acc = 0
+    while i < units {
+        acc = acc + quote_price_cents(unit_cents, tax_bps)
+        i = i + 1
+    }
+    return acc
+}
+
+fn main() -> Int {
+    let total = batch_total_cents(5, 2000, 2100)
+    assert(total == 12100, "5 x 20.00 EUR + 21% VAT = 12100 cents")
+    return total
+}

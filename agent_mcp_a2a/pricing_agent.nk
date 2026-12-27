@@ -1,0 +1,53 @@
+/// Zero-boilerplate MCP & A2A Pricing Agent example (`nokyma-examples/agent_mcp_a2a`).
+///
+/// Demonstrates:
+/// - `/// @mcp` & `/// @a2a` annotated public tools (no manual JSON Schema strings)
+/// - Generic trait bounds (`[T: Ord]`, `[T: Eq + Hash]`)
+/// - Deterministic integer-cent money arithmetic (never floats for money)
+
+/// @mcp
+/// @a2a
+/// Computes total price in integer cents applying tax in basis points (e.g. 2100 = 21%).
+fn quote_price_cents(base_cents: Int, tax_bps: Int) -> Int {
+    return base_cents + (base_cents * tax_bps) / 10000
+}
+
+/// @mcp
+/// @a2a
+/// Applies a percentage discount in basis points and clamps to a minimum floor in cents.
+fn discounted_price_cents(base_cents: Int, discount_bps: Int, floor_cents: Int) -> Int {
+    let discounted = base_cents - (base_cents * discount_bps) / 10000
+    return max_of(discounted, floor_cents)
+}
+
+/// Generic `Ord`-bounded helper usable with `Int`, `Float`, `String`, or `Bool`.
+fn max_of[T: Ord](a: T, b: T) -> T {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+/// Generic `Eq + Hash` deduplication fingerprint helper.
+fn pair_fingerprint[T: Eq + Hash](a: T, b: T) -> Int {
+    if a == b {
+        return hash(a)
+    }
+    return hash(a) + hash(b)
+}
+
+fn main() -> Int {
+    let total = quote_price_cents(10000, 2100)
+    let promo = discounted_price_cents(10000, 1500, 5000)
+    assert(total == 12100, "21% VAT on 100.00 EUR = 12100 cents")
+    assert(promo == 8500, "15% discount = 8500 cents")
+    assert(max_of("zeta", "alpha") == "zeta", "Ord works on String")
+    assert(pair_fingerprint("sku-1", "sku-1") == hash("sku-1"), "Eq+Hash works")
+    return total
+}
+
+test "pricing_agent MCP tools and generic Ord/Eq/Hash helpers" {
+    assert(quote_price_cents(1950, 1000) == 2145, "quote_price_cents")
+    assert(discounted_price_cents(5000, 5000, 3000) == 3000, "floor clamp via max_of[T: Ord]")
+    assert(pair_fingerprint(42, 42) == hash(42), "deterministic Hash")
+}

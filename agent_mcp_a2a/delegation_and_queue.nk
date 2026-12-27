@@ -1,0 +1,93 @@
+/// End-to-end Agent Security & Durable Messaging showcase (`nokyma-examples/agent_mcp_a2a`).
+///
+/// Demonstrates:
+/// 1. Asymmetric Ed25519 A2A envelopes (`a2a_seal` / `a2a_verify`)
+/// 2. Macaroon capability attenuation (`a2a_mint_macaroon` / `a2a_attenuate` / `a2a_verify_macaroon`)
+/// 3. Persistent transactional `KvStore` sliding-window replay protection (`a2a_replay_check_kv`)
+/// 4. Durable `QueueCap` with idempotency keys, automatic DLQ, and W3C `traceparent` propagation
+import "std/a2a"
+import "std/context"
+
+fn main() -> Int {
+    let clk = clock_fixed(1700000000000)
+    let rng = rand_seeded(2026)
+
+    // 1. Asymmetric Ed25519 A2A Envelope
+    let priv_hex = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+    let pub_hex = ed25519_public_key(priv_hex)
+    let trusted = map_new() |> map_set("planner-agent", pub_hex)
+    let tp = w3c_traceparent_new(rng)
+    assert(w3c_traceparent_valid(tp), "valid W3C traceparent")
+
+    let env = a2a_seal(clk, rng, "planner-agent", "executor-agent", 60000, tp, "order.quote", "{\"sku\":\"collar-m\",\"cents\":1950}", priv_hex)
+    let wire = json_encode(env)
+    let seen0: Map[String, Int] = map_new()
+    match a2a_verify(clk, wire, "executor-agent", trusted, seen0) {
+        Result::Ok(v) => {
+            print("A2A envelope verified from " + v.envelope.iss + " trace=" + v.envelope.trace_id)
+        },
+        Result::Err(e) => {
+            assert(false, "unexpected A2A error: " + e)
+        }
+    }
+
+    // 2. Macaroon Capability Delegation (monotonically attenuated)
+    let root_key = "nokyma-agent-root-secret-32bytes"
+    let tok = a2a_mint_macaroon(root_key, "cap-01", "https://petshop.internal")
+        |> a2a_attenuate("host", "petshop.internal")
+        |> a2a_attenuate("method", "POST")
+        |> a2a_attenuate("path_prefix", "/mcp")
+        |> a2a_attenuate("exp_ms", "1700000060000")
+
+    let allowed = match a2a_verify_macaroon(root_key, tok, "petshop.internal", "POST", "/mcp", "NetCap", 1700000010000) {
+        Result::Ok(ok) => ok,
+        Result::Err(_) => false
+    }
+    assert(allowed, "attenuated macaroon accepted for POST /mcp")
+
+    let denied = match a2a_verify_macaroon(root_key, tok, "petshop.internal", "DELETE", "/admin", "NetCap", 1700000010000) {
+        Result::Ok(_) => false,
+        Result::Err(_) => true
+    }
+    assert(denied, "macaroon blocks privilege escalation")
+
+    // 3. Persistent KvStore Replay Guard
+    let kv = kv_open()
+    let fresh1 = match a2a_replay_check_kv(kv, clk, env.id, 60000) {
+        Result::Ok(ok) => ok,
+        Result::Err(_) => false
+    }
+    assert(fresh1, "first delivery accepted")
+    let replay_blocked = match a2a_replay_check_kv(kv, clk, env.id, 60000) {
+        Result::Ok(_) => false,
+        Result::Err(e) => str_starts_with(e, "replay_detected")
+    }
+    assert(replay_blocked, "replay blocked by KvStore guard")
+
+    // 4. QueueCap with Idempotency + W3C traceparent propagation into RequestContext
+    let q = queue_open(2)
+    let enq1 = queue_push_idempotent(q, wire, "idem-order-1", tp)
+    let enq_dup = queue_push_idempotent(q, wire, "idem-order-1", tp)
+    assert(enq1, "first enqueue succeeds")
+    assert(not enq_dup, "duplicate idempotency key ignored")
+
+    match queue_lease(q) {
+        QueueLease::QueueItem(msg) => {
+            let msg_tp = queue_msg_traceparent(msg)
+            assert(msg_tp == tp, "W3C traceparent preserved across QueueMsg")
+            let ctx = req_ctx_from_traceparent(msg_tp, "es-ES,en;q=0.8", "QUEUE", "/mcp/orders")
+            print(req_log(ctx, "info", "processed delegated order", map_new()))
+            let _ack = queue_ack(msg)
+        },
+        QueueLease::QueueEmpty => {
+            assert(false, "expected queued message")
+        }
+    }
+
+    assert(queue_acked_count(q) == 1, "message acked")
+    return 1
+}
+
+test "A2A envelopes, macaroon delegation, KvStore anti-replay and QueueCap traceparent" {
+    assert(main() == 1, "full agent security & messaging flow passes")
+}
