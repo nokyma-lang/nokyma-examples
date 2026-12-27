@@ -6,9 +6,9 @@
 FROM debian:bookworm-slim
 
 ARG TARGETARCH
-ARG NOKYMA_VERSION=v1.1.2
-ARG NOKYMA_SHA256_AMD64=6c8cf410e66b146820e217829f58fed26c1404eca752d5a668ad324f5407af87
-ARG NOKYMA_SHA256_ARM64=e1b8787f3158faf1d23620c9e24962552d7bff662b7ba733f772e70616e09fbc
+ARG NOKYMA_VERSION=v1.2.0
+ARG NOKYMA_SHA256_AMD64=8d190611ae1e000436d1c651b2c009974535d57eac0f705d219ae286716052b5
+ARG NOKYMA_SHA256_ARM64=07a88afcd92767fc64e3f4d6d4fe33a37259f1d84632fce606235d49d7d0fa5d
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl && \
@@ -26,6 +26,7 @@ RUN apt-get update && \
     mkdir -p /tmp/nokyma-pkg && \
     tar -xzf /tmp/nokymac.tar.gz -C /tmp/nokyma-pkg && \
     install -m 0755 /tmp/nokyma-pkg/nokymac /usr/local/bin/nokymac && \
+    if [ -f /tmp/nokyma-pkg/libnokyma_rt_cabi.a ]; then install -m 0644 /tmp/nokyma-pkg/libnokyma_rt_cabi.a /usr/local/lib/libnokyma_rt_cabi.a; fi && \
     rm -rf /tmp/nokymac.tar.gz /tmp/nokyma-pkg && \
     groupadd --system nokyma && \
     useradd --system --gid nokyma --create-home --home-dir /home/nokyma nokyma

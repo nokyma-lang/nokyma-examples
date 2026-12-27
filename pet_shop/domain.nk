@@ -4,17 +4,48 @@ type PrecioMascota = Int where value > 0
 /// Nombre no vacío verificado por contrato estático/dinámico.
 type NombreMascota = String where value.length > 0
 
-/// Entidad canónica del dominio PetShop compartida entre el modelo relacional (PG) y la vista CQRS (MongoDB).
-/// ```nokyma
-/// let m = Mascota { id: "pet-1", name: "Luna", category: "cat", price_cents: 9500, status: "available" }
-/// let canon = serializar_mascota_vista(m)
-/// ```
+/// Entidad canónica del dominio PetShop compartida entre PostgreSQL (escritura) y MongoDB (lectura CQRS).
 struct Mascota {
     id: String,
     name: String,
     category: String,
+    breed: String,
+    age_months: Int,
     price_cents: Int,
-    status: String
+    status: String,
+    description: String,
+    photo_url: String,
+    photo_mime: String,
+    photo_bytes: Int
+}
+
+/// DTO tipado decodificado con `json_decode[PetInput](body)` y refinamientos no-abortantes (`v1.2.0`).
+struct PetInput {
+    id: Option[String],
+    name: NombreMascota,
+    category: String,
+    breed: Option[String],
+    age_months: Option[Int],
+    price_cents: PrecioMascota,
+    status: Option[String],
+    description: Option[String]
+}
+
+/// DTO tipado para subida de fotografía binaria en Base64 (`POST /pets/:id/photo`).
+struct PhotoUploadInput {
+    data_base64: String,
+    filename: Option[String]
+}
+
+/// Respuesta tipada de subida/actualización de fotografía de mascota.
+struct PhotoUploadResult {
+    id: String,
+    photo_url: String,
+    photo_mime: String,
+    photo_bytes: Int,
+    mime: String,
+    bytes: Int,
+    sha256: String
 }
 
 /// Estructura estándar de error HTTP serializada sin escapes manuales mediante `http_json`.
@@ -29,12 +60,36 @@ struct LocalizedApiError {
     message: String
 }
 
-/// Métricas operativas CQRS en tiempo real (`GET /admin/stats`): escritura PG vs lectura MongoDB vs Outbox.
+/// Error estructurado de decodificación JSON (`json_decode[T]`) con ruta exacta del campo.
+struct DecodeApiError {
+    error: String,
+    lang: String,
+    message: String,
+    path: String,
+    expected: String,
+    found: String
+}
+
+/// Métricas operativas CQRS en tiempo real (`GET /admin/stats`).
 struct AdminStats {
     pets_pg: Int,
     pets_view: Int,
     outbox_pending: Int,
+    outbox_dlq: Int,
+    photos_stored: Int,
+    photos_bytes: Int,
     stage: String
+}
+
+/// Entrada de traza HTTP para el inspector de observabilidad (`GET /admin/traces`).
+struct TraceEntry {
+    trace_id: String,
+    ts_ms: Int,
+    method: String,
+    route: String,
+    status: Int,
+    duration_ms: Float,
+    role: String
 }
 
 /// Cotización multi-divisa exacta ISO 4217 formateada por locale (`GET /pets/{id}/quote?currency=EUR`).
@@ -49,7 +104,9 @@ struct PetQuote {
 /// Estado de salud pública del microservicio (`GET /health`).
 struct HealthStatus {
     ok: Bool,
-    service: String
+    service: String,
+    version: String,
+    stage: String
 }
 
 /// Resultado de drenar eventos pendientes del Transactional Outbox hacia MongoDB.
@@ -77,39 +134,36 @@ struct LoginResponse {
     expires_in: Int
 }
 
+/// DTO tipado para login demo (`POST /auth/login`).
+struct LoginInput {
+    email: String,
+    password: String
+}
+
 /// Resultado algebraico (ADT sin excepciones) de cualquier comando de escritura sobre PostgreSQL.
 type CmdResult = CmdOk(Int, Mascota) | CmdDeleted(DeletePetResult) | CmdErr(Int, ApiError)
 
 /// Contrato Liskov del almacén transaccional de escritura (PostgreSQL + Outbox).
-/// Recibe `borrow JsonDoc` pre-parseado una única vez en la frontera HTTP (`O(log K)`, cero re-parseo).
 interface CommandStorePets {
-    /// Inserta o actualiza una mascota y registra su evento `PET_UPSERTED` en la misma `unique PgTx`.
     fn registrar_mascota(borrow self: Self, id: String, borrow doc: JsonDoc) -> CmdResult
         requires id.length > 0
 
-    /// Actualiza una mascota existente o revierte automáticamente la `unique PgTx` si no existe.
     fn actualizar_mascota(borrow self: Self, id: String, borrow doc: JsonDoc) -> CmdResult
         requires id.length > 0
 
-    /// Elimina una mascota y emite `PET_DELETED` en `outbox_events` de forma atómica.
     fn eliminar_mascota(borrow self: Self, id: String) -> CmdResult
         requires id.length > 0
 }
 
 /// Contrato Liskov del modelo de lectura desacoplado CQRS sobre MongoDB.
 interface QueryViewPets {
-    /// Recupera el documento proyectado en `pets_view` por su identificador `_id`.
     fn obtener_por_id(borrow self: Self, id: String) -> String
         requires id.length > 0
 
-    /// Devuelve el catálogo completo proyectado en MongoDB como array JSON canónico.
     fn listar_catalogo(borrow self: Self) -> String
 }
 
 /// Valida que un importe en céntimos cumpla el tipo refinado `PrecioMascota` (`> 0`).
-/// ```nokyma
-/// let p = validar_precio_dominio(4999)
-/// ```
 fn validar_precio_dominio(p: PrecioMascota) -> Int
     ensures result > 0
 {
@@ -117,9 +171,6 @@ fn validar_precio_dominio(p: PrecioMascota) -> Int
 }
 
 /// Valida que un nombre cumpla el tipo refinado `NombreMascota` (`length > 0`).
-/// ```nokyma
-/// let nombre = validar_nombre_dominio("Kira")
-/// ```
 fn validar_nombre_dominio(n: NombreMascota) -> String
     ensures result.length > 0
 {
@@ -128,5 +179,5 @@ fn validar_nombre_dominio(n: NombreMascota) -> String
 
 /// Serializa una `Mascota` a JSON RFC 8259 canónico (claves ordenadas alfabéticamente).
 fn serializar_mascota_vista(m: Mascota) -> String {
-    return json_stringify(m)
+    return json_encode(m)
 }

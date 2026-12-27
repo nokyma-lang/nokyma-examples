@@ -1,495 +1,509 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Nokyma PetShop CQRS — Interactive RBAC Demo</title>
-  <style>
-    :root {
-      --bg: #0f172a;
-      --surface: #1e293b;
-      --surface-2: #273549;
-      --border: #334155;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-dark: #0284c7;
-      --green: #22c55e;
-      --amber: #f59e0b;
-      --red: #ef4444;
-      --purple: #a855f7;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.5;
-    }
-    .container { max-width: 1200px; margin: 0 auto; padding: 20px; }
-    header {
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-      gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 20px;
-    }
-    h1 { margin: 0; font-size: 1.4rem; display: flex; align-items: center; gap: 10px; }
-    .badge {
-      display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 0.75rem; font-weight: 600;
-      background: var(--surface-2); border: 1px solid var(--border);
-    }
-    .badge.ok { color: var(--green); border-color: rgba(34,197,94,0.4); background: rgba(34,197,94,0.1); }
-    .badge.err { color: var(--red); border-color: rgba(239,68,68,0.4); background: rgba(239,68,68,0.1); }
-    .badge.warn { color: var(--amber); border-color: rgba(245,158,11,0.4); background: rgba(245,158,11,0.1); }
-    .badge.admin { color: var(--purple); border-color: rgba(168,85,247,0.4); background: rgba(168,85,247,0.12); }
-    .badge.user { color: var(--accent); border-color: rgba(56,189,248,0.4); background: rgba(56,189,248,0.12); }
-
-    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-    @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
-
-    .card {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-      padding: 16px; margin-bottom: 20px;
-    }
-    .card h2 { margin: 0 0 12px 0; font-size: 1.08rem; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-    .col { display: flex; flex-direction: column; gap: 6px; }
-    label { font-size: 0.8rem; color: var(--muted); }
-    input, select {
-      background: var(--bg); color: var(--text); border: 1px solid var(--border);
-      border-radius: 6px; padding: 8px 10px; font-size: 0.9rem;
-    }
-    button {
-      background: var(--accent-dark); color: #fff; border: none; border-radius: 6px;
-      padding: 8px 14px; font-size: 0.85rem; font-weight: 600; cursor: pointer;
-    }
-    button:hover { filter: brightness(1.1); }
-    button.secondary { background: var(--surface-2); border: 1px solid var(--border); color: var(--text); }
-    button.danger { background: #b91c1c; }
-    button.purple { background: #7e22ce; }
-    button.active-role { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-    pre {
-      background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
-      padding: 10px; font-size: 0.8rem; overflow-x: auto; margin: 8px 0 0 0; color: #cbd5e1;
-    }
-    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.88rem; }
-    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; }
-    .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 12px; }
-    @media (max-width: 600px) { .stats-grid { grid-template-columns: repeat(2, 1fr); } }
-    .stat-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; text-align: center; }
-    .stat-val { font-size: 1.4rem; font-weight: 700; color: var(--accent); }
-    .stat-lbl { font-size: 0.75rem; color: var(--muted); }
-    .muted { color: var(--muted); font-size: 0.84rem; }
-  </style>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nokyma Pet Shop — CQRS, Perceus, FsCap Media &amp; Live MCP</title>
+  <meta name="description" content="Production-grade Nokyma AI-First Pet Shop showcase featuring PostgreSQL 16 linear PgTx transactions, Transactional Outbox, MongoDB 7 CQRS projections, FsCap magic-byte verified media, Live MCP JSON-RPC 2.0 server, and Prometheus/Grafana observability." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="icon" href="/logo.jpeg" />
+  <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
-  <div class="container">
-    <header>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/logo.jpeg" alt="Nokyma" class="brand-logo" />
       <div>
-        <h1>
-          Nokyma PetShop CQRS
-          <span id="healthBadge" class="badge">Checking /health...</span>
-        </h1>
-        <div class="muted">PostgreSQL 16 (unique PgTx) &rarr; Transactional Outbox &rarr; MongoDB 7 Read View &bull; HS256 JWT RBAC</div>
+        <h1 data-i18n="brandTitle">Nokyma Pet Shop</h1>
+        <span class="brand-sub" data-i18n="brandSub">PostgreSQL 16 + Outbox + MongoDB 7 CQRS + FsCap Media + MCP</span>
       </div>
-      <div class="row">
-        <label for="langSelect">Accept-Language:</label>
-        <select id="langSelect">
-          <option value="en" selected>en (English)</option>
-          <option value="es">es (Español)</option>
-          <option value="fr">fr (Français)</option>
-          <option value="de">de (Deutsch)</option>
-          <option value="pt">pt (Português)</option>
-          <option value="it">it (Italiano)</option>
-          <option value="ja">ja (日本語)</option>
-          <option value="zh">zh (中文)</option>
-        </select>
-      </div>
-    </header>
-
-    <!-- Role & Auth Switcher -->
-    <section class="card">
-      <h2>
-        <span>Role &amp; Auth Switcher (<code>POST /auth/login</code>)</span>
-        <span id="activeRoleBadge" class="badge">Anonymous (No JWT)</span>
-      </h2>
-      <div class="row" style="margin-bottom: 12px;">
-        <button id="btnRoleAnon" class="secondary active-role" onclick="switchAnonymous()">Anonymous (No JWT)</button>
-        <button id="btnRoleUser" onclick="loginPreset('user@petshop.local', 'petshop-user-2026')">1-Click Login: USER (Pet Seeker)</button>
-        <button id="btnRoleAdmin" class="purple" onclick="loginPreset('admin@petshop.local', 'petshop-admin-2026')">1-Click Login: ADMIN (Space Manager)</button>
-      </div>
-      <div class="row" style="margin-bottom: 8px;">
-        <input id="loginEmail" type="email" value="user@petshop.local" placeholder="Email" style="min-width: 210px;" />
-        <input id="loginPass" type="password" value="petshop-user-2026" placeholder="Password" style="min-width: 180px;" />
-        <button class="secondary" onclick="loginManual()">POST /auth/login</button>
-      </div>
-      <div class="muted">Demo accounts: <code>user@petshop.local</code> / <code>petshop-user-2026</code> (USER) &bull; <code>admin@petshop.local</code> / <code>petshop-admin-2026</code> (ADMIN,WRITER)</div>
-      <pre id="jwtClaimsBox">No active JWT. Requests are sent anonymously (without X-Nokyma-Token).</pre>
-    </section>
-
-    <div class="grid-2">
-      <!-- Pet Seeker View -->
-      <section class="card">
-        <h2>
-          <span>Pet Seeker View (MongoDB CQRS Read)</span>
-          <button class="secondary" onclick="loadCatalog()">Refresh Catalog</button>
-        </h2>
-        <div class="row" style="margin-bottom: 10px;">
-          <input id="searchInput" type="text" placeholder="Search by name or id..." oninput="renderCatalog()" style="flex: 1; min-width: 150px;" />
-          <select id="catFilter" onchange="renderCatalog()">
-            <option value="">All categories</option>
-            <option value="cat">cat</option>
-            <option value="dog">dog</option>
-            <option value="bird">bird</option>
-            <option value="reptile">reptile</option>
-          </select>
-          <select id="statusFilter" onchange="renderCatalog()">
-            <option value="">All statuses</option>
-            <option value="available">available</option>
-            <option value="adopted">adopted</option>
-            <option value="reserved">reserved</option>
-          </select>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>ID</th><th>Name</th><th>Category</th><th>Price (EUR)</th><th>Status</th><th>Actions</th>
-            </tr>
-          </thead>
-          <tbody id="catalogBody">
-            <tr><td colspan="6" class="muted">Loading catalog...</td></tr>
-          </tbody>
-        </table>
-
-        <!-- ISO 4217 Currency Quote Calculator -->
-        <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border);">
-          <h3 style="margin: 0 0 8px 0; font-size: 0.96rem;">ISO 4217 Price Quote Calculator (<code>GET /pets/:id/quote</code>)</h3>
-          <div class="row">
-            <input id="quotePetId" type="text" placeholder="Pet ID (e.g. pet-luna)" style="flex: 1;" />
-            <select id="quoteCurrency">
-              <option value="EUR">EUR</option>
-              <option value="USD" selected>USD</option>
-              <option value="GBP">GBP</option>
-              <option value="JPY">JPY</option>
-              <option value="MXN">MXN</option>
-              <option value="BRL">BRL</option>
-              <option value="INR">INR</option>
-              <option value="CHF">CHF</option>
-              <option value="CNY">CNY</option>
-            </select>
-            <button onclick="fetchQuote()">Get Quote</button>
-          </div>
-          <pre id="quoteResult">Select a pet or enter a Pet ID to calculate an exact ISO 4217 quote.</pre>
-        </div>
-      </section>
-
-      <!-- Admin Space View -->
-      <section class="card">
-        <h2>
-          <span>Admin Space View (PostgreSQL Write + Outbox + Stats)</span>
-          <button class="secondary" onclick="loadStats()">Refresh /admin/stats</button>
-        </h2>
-
-        <div class="stats-grid">
-          <div class="stat-box"><div id="statPg" class="stat-val">-</div><div class="stat-lbl">PG Pets</div></div>
-          <div class="stat-box"><div id="statMongo" class="stat-val">-</div><div class="stat-lbl">Mongo View</div></div>
-          <div class="stat-box"><div id="statOutbox" class="stat-val">-</div><div class="stat-lbl">Outbox Pending</div></div>
-          <div class="stat-box"><div id="statStage" class="stat-val">-</div><div class="stat-lbl">Stage</div></div>
-        </div>
-
-        <div class="row" style="margin-bottom: 14px;">
-          <button class="purple" onclick="flushOutbox()">Flush Outbox (POST /outbox/flush)</button>
-          <button class="danger" onclick="testRbacWrite()">Test RBAC: Attempt POST /pets</button>
-        </div>
-
-        <h3 style="margin: 0 0 8px 0; font-size: 0.96rem;">Create / Update Pet (<code>POST /pets</code> &amp; <code>PUT /pets/:id</code>)</h3>
-        <div class="row" style="margin-bottom: 8px;">
-          <div class="col" style="flex: 1;"><label>ID</label><input id="petId" value="pet-luna" /></div>
-          <div class="col" style="flex: 1;"><label>Name</label><input id="petName" value="Luna" /></div>
-        </div>
-        <div class="row" style="margin-bottom: 10px;">
-          <div class="col" style="flex: 1;"><label>Category</label><input id="petCategory" value="cat" /></div>
-          <div class="col" style="flex: 1;"><label>Price (EUR)</label><input id="petPrice" type="number" step="0.01" value="120.50" /></div>
-          <div class="col" style="flex: 1;">
-            <label>Status</label>
-            <select id="petStatus">
-              <option value="available">available</option>
-              <option value="adopted">adopted</option>
-              <option value="reserved">reserved</option>
-            </select>
-          </div>
-        </div>
-        <div class="row">
-          <button onclick="createPet()">Create Pet (POST /pets)</button>
-          <button class="secondary" onclick="updatePet()">Update Pet (PUT /pets/:id)</button>
-        </div>
-      </section>
     </div>
 
-    <!-- Live HTTP & RBAC Inspector -->
-    <section class="card">
-      <h2>
-        <span>Live HTTP &amp; RBAC Proof Inspector</span>
-        <span id="lastStatusBadge" class="badge">Ready</span>
-      </h2>
-      <div class="muted">Every API call (including <code>401 Unauthorized</code> for Anonymous and <code>403 Forbidden</code> when <code>USER</code> attempts an Admin action) is logged here verbatim from Nokyma.</div>
-      <pre id="inspectorBox">Waiting for first API interaction...</pre>
+    <div class="topbar-controls">
+      <div id="health-pill" class="status-chip" aria-live="polite">
+        <span id="health-dot" class="status-dot"></span>
+        <span id="health-text" data-i18n="checking">Checking…</span>
+      </div>
+
+      <div class="role-switcher" role="group" aria-label="Role Switcher">
+        <button id="role-btn-anon" type="button" class="role-pill active" data-role="anon" data-i18n="roleAnon">Anonymous</button>
+        <button id="role-btn-user" type="button" class="role-pill" data-role="USER" data-i18n="roleUser">USER</button>
+        <button id="role-btn-admin" type="button" class="role-pill" data-role="ADMIN" data-i18n="roleAdmin">ADMIN</button>
+      </div>
+
+      <button id="btn-toggle-jwt" type="button" class="btn btn-secondary btn-sm mono" data-i18n="customJwtBtn">Custom JWT</button>
+
+      <label class="sr-only" for="lang-select" data-i18n="languageLabel">Language</label>
+      <select id="lang-select" class="select-control select-sm" aria-label="Accept-Language">
+        <option value="en">English (en)</option>
+        <option value="es">Español (es)</option>
+        <option value="fr">Français (fr)</option>
+        <option value="de">Deutsch (de)</option>
+        <option value="pt">Português (pt)</option>
+        <option value="it">Italiano (it)</option>
+        <option value="ja">日本語 (ja)</option>
+        <option value="zh">中文 (zh)</option>
+      </select>
+
+      <button id="theme-toggle" type="button" class="btn btn-ghost btn-sm" aria-label="Toggle Light/Dark theme">◐</button>
+    </div>
+
+    <div id="custom-jwt-bar" class="custom-jwt-bar hidden">
+      <input id="custom-jwt-input" type="text" class="input-control input-sm mono" style="max-width: 420px; width: 100%;" data-i18n-placeholder="customJwtPlaceholder" placeholder="Paste HS256 / EdDSA JWT token…" />
+      <button id="btn-apply-jwt" type="button" class="btn btn-primary btn-sm" data-i18n="applyJwt">Apply</button>
+      <button id="btn-clear-jwt" type="button" class="btn btn-ghost btn-sm" data-i18n="clearJwt">Clear</button>
+    </div>
+  </header>
+
+  <nav class="tabbar" aria-label="Pet Shop sections">
+    <div class="tabbar-tabs" role="tablist">
+      <button id="tab-btn-catalog" type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="catalog" data-i18n="tabCatalog">Catalog &amp; Companion Animals</button>
+      <button id="tab-btn-safety" type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="safety" data-i18n="tabSafety">Nokyma AI-First &amp; Safety Lab</button>
+      <button id="tab-btn-obs" type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="obs" data-i18n="tabObs">Live Observability &amp; Grafana</button>
+    </div>
+    <div id="jwt-identity-chip" class="jwt-identity-chip">Anonymous · Public Read</div>
+  </nav>
+
+  <main class="container">
+    <!-- Animated CQRS + FsCap + MCP Architecture Pipeline Bar -->
+    <div id="cqrs-flow" class="cqrs-flow" aria-label="Nokyma CQRS architecture pipeline">
+      <span class="flow-node" id="flow-http" data-i18n="flowHttp">HTTP REST / MCP</span>
+      <span class="flow-arrow">→</span>
+      <span class="flow-node" id="flow-decode" data-i18n="flowDecode">json_decode[T] + RBAC</span>
+      <span class="flow-arrow">→</span>
+      <span class="flow-node" id="flow-pg" data-i18n="flowPg">PostgreSQL 16 (unique PgTx)</span>
+      <span class="flow-arrow">→</span>
+      <span class="flow-node" id="flow-outbox" data-i18n="flowOutbox">Outbox Relay</span>
+      <span class="flow-arrow">→</span>
+      <span class="flow-node" id="flow-mongo" data-i18n="flowMongo">MongoDB 7 CQRS + FsCap Photos</span>
+    </div>
+
+    <!-- ================================================================ -->
+    <!-- TAB 1: CATALOG & COMPANION ANIMALS                               -->
+    <!-- ================================================================ -->
+    <section id="panel-catalog" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-catalog">
+      <div class="catalog-toolbar">
+        <div class="catalog-summary-row">
+          <div class="catalog-summary-stats">
+            <strong style="font-size: 15px;" data-i18n="catalogHeading">CQRS Companion Animal Catalog</strong>
+            <span class="badge"><span data-i18n="summaryTotal">Total</span>: <strong id="sum-total">0</strong></span>
+            <span class="badge badge-ok"><span data-i18n="summaryAvailable">Available</span>: <strong id="sum-available">0</strong></span>
+            <span class="badge badge-accent"><span data-i18n="summaryPhotos">FsCap Photos</span>: <strong id="sum-photos">0</strong></span>
+          </div>
+
+          <div class="inline-controls wrap">
+            <label for="currency-select" class="text-xs muted" data-i18n="currencyLabel">ISO 4217 Currency</label>
+            <select id="currency-select" class="select-control select-sm mono" aria-label="ISO 4217 Currency">
+              <option value="EUR">EUR (€)</option>
+              <option value="USD">USD ($)</option>
+              <option value="GBP">GBP (£)</option>
+              <option value="JPY">JPY (¥)</option>
+              <option value="MXN">MXN ($)</option>
+              <option value="BRL">BRL (R$)</option>
+              <option value="CHF">CHF (Fr)</option>
+              <option value="CNY">CNY (¥)</option>
+            </select>
+
+            <button id="btn-refresh-catalog" type="button" class="btn btn-secondary btn-sm" data-i18n="btnRefresh">Refresh</button>
+            <button id="btn-new-pet" type="button" class="btn btn-primary btn-sm" data-i18n="btnNewPet">+ New Pet</button>
+          </div>
+        </div>
+
+        <div class="catalog-filter-row">
+          <div class="search-box">
+            <input id="catalog-search" type="search" class="input-control input-sm" style="width: 100%;" data-i18n-placeholder="searchPlaceholder" placeholder="Search by name, breed, ID, or description…" />
+          </div>
+
+          <div id="category-pills" class="pill-group" role="group" aria-label="Category filter">
+            <button type="button" class="filter-pill active" data-cat="all" data-i18n="catAll">All</button>
+            <button type="button" class="filter-pill" data-cat="dog" data-i18n="catDog">Dogs</button>
+            <button type="button" class="filter-pill" data-cat="cat" data-i18n="catCat">Cats</button>
+            <button type="button" class="filter-pill" data-cat="bird" data-i18n="catBird">Birds</button>
+            <button type="button" class="filter-pill" data-cat="rabbit" data-i18n="catRabbit">Rabbits</button>
+            <button type="button" class="filter-pill" data-cat="other" data-i18n="catOther">Other</button>
+          </div>
+
+          <div class="inline-controls">
+            <select id="status-filter" class="select-control select-sm" aria-label="Status filter">
+              <option value="all" data-i18n="statusAll">All Statuses</option>
+              <option value="available" data-i18n="statusAvailable">Available</option>
+              <option value="reserved" data-i18n="statusReserved">Reserved</option>
+              <option value="adopted" data-i18n="statusAdopted">Adopted</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div id="pets-grid" class="pets-grid" aria-live="polite"></div>
     </section>
+
+    <!-- ================================================================ -->
+    <!-- TAB 2: NOKYMA AI-FIRST & SAFETY LAB                              -->
+    <!-- ================================================================ -->
+    <section id="panel-safety" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-safety">
+      <div class="safety-grid">
+        <!-- Card 1: Perceus Linear PgTx Auto-Rollback -->
+        <article class="lab-card">
+          <div>
+            <span class="badge badge-accent" data-i18n="labPerceusBadge">Linear Types · Perceus RC</span>
+            <h3 data-i18n="labPerceusTitle">Perceus Linear Drop(unique PgTx) Auto-Rollback</h3>
+            <p data-i18n="labPerceusDesc">Sends POST /pets with price_cents: -500. Nokyma's PrecioMascota &gt; 0 refinement rejects the write and Perceus automatically rolls back the linear PgTx on scope exit without manual ROLLBACK.</p>
+          </div>
+          <div>
+            <div class="inline-controls wrap">
+              <button id="btn-lab-perceus" type="button" class="btn btn-primary btn-sm" data-i18n="labPerceusBtn">Trigger Perceus Auto-Rollback (-500¢)</button>
+              <span id="badge-lab-perceus" class="badge hidden"></span>
+            </div>
+            <pre id="res-lab-perceus" class="lab-result-box hidden"></pre>
+          </div>
+        </article>
+
+        <!-- Card 2: Zero-Trust JWT + RBAC Localized in 8 Languages -->
+        <article class="lab-card">
+          <div>
+            <span class="badge badge-warn" data-i18n="labRbacBadge">Zero-Trust · std/auth.nk + RFC 4647</span>
+            <h3 data-i18n="labRbacTitle">Zero-Trust JWT + RBAC (401 / 403 Localized in 8 Languages)</h3>
+            <p data-i18n="labRbacDesc">Authenticates as USER (read-only role) and attempts a privileged POST /pets write with your active Accept-Language header, demonstrating constant-time HS256 verification and localized denial.</p>
+          </div>
+          <div>
+            <div class="inline-controls wrap">
+              <button id="btn-lab-rbac-user" type="button" class="btn btn-primary btn-sm" data-i18n="labRbacBtnUser">Test USER Write (403 Localized)</button>
+              <button id="btn-lab-rbac-anon" type="button" class="btn btn-secondary btn-sm" data-i18n="labRbacBtnAnon">Test Anonymous (401)</button>
+              <span id="badge-lab-rbac" class="badge hidden"></span>
+            </div>
+            <pre id="res-lab-rbac" class="lab-result-box hidden"></pre>
+          </div>
+        </article>
+
+        <!-- Card 3: Typed json_decode[T] Refinement Guard -->
+        <article class="lab-card">
+          <div>
+            <span class="badge badge-err" data-i18n="labDecodeBadge">Compiler Guard · json_decode[T]</span>
+            <h3 data-i18n="labDecodeTitle">Typed json_decode[T] Refinement Guard</h3>
+            <p data-i18n="labDecodeDesc">Sends a type-mismatched JSON payload to POST /pets, returning Nokyma's structured DecodeError with exact JSON path, expected type, and offending value.</p>
+          </div>
+          <div>
+            <div class="inline-controls wrap">
+              <button id="btn-lab-decode" type="button" class="btn btn-primary btn-sm" data-i18n="labDecodeBtn">Send Type-Mismatched JSON</button>
+              <span id="badge-lab-decode" class="badge hidden"></span>
+            </div>
+            <pre id="res-lab-decode" class="lab-result-box hidden"></pre>
+          </div>
+        </article>
+      </div>
+
+      <!-- Card 4: Live MCP Server Console (POST /mcp) -->
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <span class="badge badge-accent" data-i18n="mcpBadge">AI-Native · std/mcp.nk JSON-RPC 2.0</span>
+            <h2 style="margin-top: 6px;" data-i18n="mcpTitle">Live MCP Server Console (POST /mcp)</h2>
+            <p class="muted text-sm" style="margin: 4px 0 0;" data-i18n="mcpSub">Discover and invoke Nokyma's native Model Context Protocol tools over JSON-RPC 2.0 — ready for LLM agents without external sidecars.</p>
+          </div>
+          <div class="inline-controls wrap">
+            <span id="mcp-status-badge" class="badge hidden"></span>
+            <button id="btn-mcp-list" type="button" class="btn btn-secondary btn-sm" data-i18n="mcpBtnList">Run tools/list</button>
+            <button id="btn-mcp-call" type="button" class="btn btn-primary btn-sm" data-i18n="mcpBtnCall">Send MCP Request</button>
+          </div>
+        </div>
+
+        <div class="mcp-console-grid">
+          <div style="display: flex; flex-direction: column; gap: 10px;">
+            <div class="field">
+              <label for="mcp-tool-select" data-i18n="mcpMethodLabel">MCP Method / Tool Preset</label>
+              <select id="mcp-tool-select" class="select-control mono">
+                <option value="tools/list">tools/list</option>
+                <option value="petshop_list_catalog" selected>tools/call → petshop_list_catalog</option>
+                <option value="petshop_get_pet">tools/call → petshop_get_pet</option>
+                <option value="petshop_quote_currency">tools/call → petshop_quote_currency</option>
+                <option value="petshop_system_status">tools/call → petshop_system_status</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="mcp-args-editor" data-i18n="mcpArgsLabel">Tool Arguments (JSON)</label>
+              <textarea id="mcp-args-editor" class="textarea-control mono" rows="5" spellcheck="false">{}</textarea>
+            </div>
+
+            <div class="field">
+              <label data-i18n="mcpReqHeading">JSON-RPC 2.0 Request</label>
+              <pre id="mcp-req-preview" class="code-block" style="max-height: 175px;"></pre>
+            </div>
+          </div>
+
+          <div class="field">
+            <label data-i18n="mcpResHeading">Nokyma MCP Response</label>
+            <pre id="mcp-res-output" class="code-block" style="min-height: 295px; max-height: 380px;">// Click "Run tools/list" or "Send MCP Request" to query POST /mcp</pre>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- TAB 3: LIVE OBSERVABILITY & GRAFANA                              -->
+    <!-- ================================================================ -->
+    <section id="panel-obs" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-obs">
+      <div class="obs-banner">
+        <div style="flex: 1 1 320px;">
+          <strong style="font-size: 15px; display: block;" data-i18n="obsBannerTitle">Prometheus v3 + Grafana v11 Live Telemetry</strong>
+          <span class="muted text-xs" data-i18n="obsBannerSub">Live metrics parsed from GET /metrics and GET /admin/stats: CQRS store parity, Outbox &amp; DLQ, FsCap media bytes, Perceus rollbacks, PgPool, and p50/p95 histograms.</span>
+          <div id="burst-progress-wrap" class="burst-progress-wrap hidden">
+            <div id="burst-progress-bar" class="burst-progress-bar"></div>
+          </div>
+        </div>
+
+        <div class="inline-controls wrap">
+          <a id="link-open-grafana" href="http://localhost:3000/d/nokyma-petshop" target="_blank" rel="noopener" class="btn btn-primary btn-sm" data-i18n="btnOpenGrafana">Open Grafana Dashboard (:3000)</a>
+          <a id="link-open-prom" href="http://localhost:9090" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" data-i18n="btnOpenProm">Open Prometheus (:9090)</a>
+          <button id="btn-simulate-burst" type="button" class="btn btn-warn btn-sm" data-i18n="btnSimulateBurst">Simulate 30 Mixed Requests Burst</button>
+          <button id="btn-flush-outbox" type="button" class="btn btn-secondary btn-sm" data-i18n="btnFlushOutbox">Flush Outbox</button>
+          <button id="btn-refresh-obs" type="button" class="btn btn-ghost btn-sm" data-i18n="btnRefreshObs">Refresh Telemetry</button>
+        </div>
+      </div>
+
+      <!-- 8 Live KPI Cards -->
+      <div class="kpi-grid">
+        <article class="stat-card">
+          <div class="stat-label">
+            <span data-i18n="kpiCqrsTitle">PostgreSQL vs MongoDB CQRS</span>
+            <span id="kpi-cqrs-badge" class="badge badge-ok" data-i18n="cqrsInSync">CQRS In Sync</span>
+          </div>
+          <div id="kpi-cqrs-val" class="stat-value">— / —</div>
+          <div id="kpi-cqrs-meta" class="stat-meta">PG write · Mongo pets_view</div>
+        </article>
+
+        <article class="stat-card">
+          <div class="stat-label"><span data-i18n="kpiOutboxTitle">Outbox Pending &amp; DLQ</span></div>
+          <div id="kpi-outbox-val" class="stat-value">0 / 0</div>
+          <div id="kpi-outbox-meta" class="stat-meta">pending · dead-letter queue</div>
+        </article>
+
+        <article class="stat-card">
+          <div class="stat-label"><span data-i18n="kpiPhotosTitle">FsCap Stored Photos</span></div>
+          <div id="kpi-photos-val" class="stat-value">0</div>
+          <div id="kpi-photos-meta" class="stat-meta">0.0 KB verified binary media</div>
+        </article>
+
+        <article class="stat-card">
+          <div class="stat-label"><span data-i18n="kpiPerceusTitle">Perceus Auto-Rollbacks</span></div>
+          <div id="kpi-perceus-val" class="stat-value">0</div>
+          <div class="stat-meta">Drop(unique PgTx)</div>
+        </article>
+
+        <article class="stat-card">
+          <div class="stat-label"><span data-i18n="kpiRbacTitle">Auth &amp; RBAC Blocks</span></div>
+          <div id="kpi-rbac-val" class="stat-value">0</div>
+          <div id="kpi-rbac-meta" class="stat-meta">401 + 403 zero-trust denials</div>
+        </article>
+
+        <article class="stat-card">
+          <div class="stat-label"><span data-i18n="kpiMcpTitle">Live MCP Tool Calls</span></div>
+          <div id="kpi-mcp-val" class="stat-value">0</div>
+          <div id="kpi-mcp-meta" class="stat-meta">std/mcp.nk JSON-RPC 2.0</div>
+        </article>
+
+        <article class="stat-card">
+          <div class="stat-label"><span data-i18n="kpiPoolTitle">PgPool Connections</span></div>
+          <div id="kpi-pool-val" class="stat-value">—</div>
+          <div id="kpi-pool-meta" class="stat-meta">idle / max · 0 checkouts</div>
+        </article>
+
+        <article class="stat-card">
+          <div class="stat-label"><span data-i18n="kpiLatencyTitle">HTTP Latency p50 / p95</span></div>
+          <div id="kpi-latency-val" class="stat-value">— ms</div>
+          <div id="kpi-latency-meta" class="stat-meta">histogram_quantile(/metrics)</div>
+        </article>
+      </div>
+
+      <div class="obs-split-grid">
+        <!-- Server Traces Table (GET /admin/traces) -->
+        <article class="card">
+          <div class="card-head">
+            <h2 data-i18n="tracesTitle">Recent Server Traces (GET /admin/traces)</h2>
+            <span id="traces-count-badge" class="badge">0</span>
+          </div>
+
+          <div id="traces-admin-hint" class="feedback warn hidden">
+            <div class="inline-controls wrap" style="justify-content: space-between;">
+              <span data-i18n="tracesNeedAdmin">Switch to ADMIN role to inspect protected server-side request traces.</span>
+              <button id="btn-traces-switch-admin" type="button" class="btn btn-primary btn-sm" data-i18n="tracesSwitchAdminBtn">Switch to ADMIN</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th data-i18n="colTraceId">Trace ID</th>
+                  <th data-i18n="colTimestamp">Timestamp</th>
+                  <th data-i18n="colMethod">Method</th>
+                  <th data-i18n="colRoute">Route</th>
+                  <th data-i18n="colStatus">Status</th>
+                  <th data-i18n="colDuration">Duration</th>
+                  <th data-i18n="colRole">Role</th>
+                </tr>
+              </thead>
+              <tbody id="traces-tbody">
+                <tr><td colspan="7" class="muted" data-i18n="tracesEmpty">No server traces recorded yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <!-- Client HTTP Inspector Timeline -->
+        <article class="card">
+          <div class="card-head">
+            <h2 data-i18n="inspectorTitle">Client HTTP Inspector Timeline (Last 25)</h2>
+            <button id="btn-clear-inspector" type="button" class="btn btn-ghost btn-sm" data-i18n="btnClearLog">Clear</button>
+          </div>
+          <div id="http-inspector-log" class="http-log">
+            <div class="muted text-xs" data-i18n="inspectorEmpty">Browser HTTP requests and JSON payloads will appear here in real time.</div>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <!-- ================================================================== -->
+  <!-- MODAL 1: PET CREATE / EDIT & FSCAP DRAG-AND-DROP PHOTO UPLOAD      -->
+  <!-- ================================================================== -->
+  <div id="pet-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pet-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="pet-modal-title" data-i18n="modalCreateTitle">Register New Companion Animal</h2>
+        <button id="btn-close-pet-modal" type="button" class="btn btn-ghost btn-sm" aria-label="Close">✕</button>
+      </div>
+
+      <form id="pet-form" novalidate>
+        <div id="pet-form-fields" class="form-grid">
+          <div class="field">
+            <label for="f-pet-id" data-i18n="fieldId">Pet ID (optional — server auto-mints uuid_v4)</label>
+            <input id="f-pet-id" type="text" class="input-control mono" data-i18n-placeholder="fieldIdPlaceholder" placeholder="Leave blank for server uuid_v4" />
+          </div>
+
+          <div class="field">
+            <label for="f-pet-name"><span data-i18n="fieldName">Name</span> *</label>
+            <input id="f-pet-name" type="text" class="input-control" required data-i18n-placeholder="fieldNamePlaceholder" placeholder="Luna" />
+          </div>
+
+          <div class="field">
+            <label for="f-pet-category" data-i18n="fieldCategory">Species / Category</label>
+            <select id="f-pet-category" class="select-control">
+              <option value="dog">dog</option>
+              <option value="cat">cat</option>
+              <option value="bird">bird</option>
+              <option value="rabbit">rabbit</option>
+              <option value="other">other</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="f-pet-breed" data-i18n="fieldBreed">Breed</label>
+            <input id="f-pet-breed" type="text" class="input-control" data-i18n-placeholder="fieldBreedPlaceholder" placeholder="Golden Retriever" />
+          </div>
+
+          <div class="field">
+            <label for="f-pet-age" data-i18n="fieldAge">Age (months)</label>
+            <input id="f-pet-age" type="number" min="0" step="1" class="input-control mono" value="14" />
+          </div>
+
+          <div class="field">
+            <label for="f-pet-price">
+              <span data-i18n="fieldPriceCents">Price (EUR minor units / cents)</span>
+              <span id="price-eur-preview" class="price-preview-hint">€120.50</span>
+            </label>
+            <input id="f-pet-price" type="number" step="1" class="input-control mono" value="12050" required />
+          </div>
+
+          <div class="field">
+            <label for="f-pet-status" data-i18n="fieldStatus">Adoption Status</label>
+            <select id="f-pet-status" class="select-control">
+              <option value="available">available</option>
+              <option value="reserved">reserved</option>
+              <option value="adopted">adopted</option>
+            </select>
+          </div>
+
+          <div class="field span-2">
+            <label for="f-pet-desc" data-i18n="fieldDesc">Description</label>
+            <textarea id="f-pet-desc" class="textarea-control" rows="2" data-i18n-placeholder="fieldDescPlaceholder" placeholder="Temperament, vaccinations, microchip, and care notes…"></textarea>
+          </div>
+        </div>
+
+        <!-- Drag & Drop Photo Zone -->
+        <div class="photo-section">
+          <div class="inline-controls wrap" style="justify-content: space-between; margin-bottom: 8px;">
+            <strong class="text-sm" data-i18n="photoHeading">FsCap Sandboxed Photo Upload (.jpg / .png / .webp)</strong>
+            <button id="btn-test-fake-svg" type="button" class="btn btn-warn btn-sm" data-i18n="btnFakeSvgTest">Test Fake/SVG .jpg Upload (415 Magic Bytes Guard)</button>
+          </div>
+
+          <div id="photo-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Upload pet photo">
+            <input id="photo-file-input" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" class="hidden" />
+            <div style="font-weight: 500;" data-i18n="dropzonePrompt">Drag &amp; drop a pet photo here, or click to select (.jpg, .jpeg, .png, .webp)</div>
+            <div class="text-xs muted mono" style="margin-top: 4px;" data-i18n="dropzoneHint">Validated server-side by binary magic bytes (JPEG FF D8 FF · PNG 89 50 4E 47 · WebP RIFF/WEBP)</div>
+          </div>
+
+          <label class="checkbox-row" for="photo-resize-toggle">
+            <input id="photo-resize-toggle" type="checkbox" checked />
+            <span data-i18n="resizeToggle">Auto-resize &gt; 2 MiB camera photos via HTML5 Canvas (max 1600px) for smooth upload</span>
+          </label>
+
+          <div id="photo-preview-box" class="dropzone-preview-wrap hidden">
+            <img id="photo-preview-img" class="dropzone-preview-img" alt="Selected pet photo preview" />
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <div id="photo-preview-meta" class="mono text-xs"></div>
+              <div class="inline-controls wrap">
+                <button id="btn-upload-photo-now" type="button" class="btn btn-primary btn-sm hidden" data-i18n="btnUploadPhotoNow">Upload Photo Now</button>
+                <button id="btn-delete-photo-server" type="button" class="btn btn-danger btn-sm hidden" data-i18n="btnDeletePhoto">Remove Stored Photo</button>
+                <button id="btn-clear-staged-photo" type="button" class="btn btn-ghost btn-sm" data-i18n="clearJwt">Clear</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="modal-feedback" class="feedback hidden" aria-live="polite"></div>
+        </div>
+
+        <div class="modal-footer">
+          <span id="modal-role-hint" class="text-xs muted mono"></span>
+          <div class="inline-controls">
+            <button id="btn-cancel-pet-modal" type="button" class="btn btn-secondary" data-i18n="btnCancel">Cancel</button>
+            <button id="btn-save-pet" type="submit" class="btn btn-primary" data-i18n="btnSavePet">Save Pet (ACID + Outbox)</button>
+          </div>
+        </div>
+      </form>
+    </div>
   </div>
 
-  <script>
-    let currentToken = "";
-    let currentClaims = null;
-    let catalogItems = [];
+  <!-- ================================================================== -->
+  <!-- MODAL 2: ISO 4217 DETERMINISTIC MONEY QUOTE BREAKDOWN              -->
+  <!-- ================================================================== -->
+  <div id="quote-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="quote-modal-title">
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h2 id="quote-modal-title" data-i18n="quoteModalTitle">ISO 4217 Deterministic Money Quote</h2>
+        <button id="btn-close-quote-modal" type="button" class="btn btn-ghost btn-sm" aria-label="Close">✕</button>
+      </div>
+      <p class="muted text-sm" style="margin-top: 0;" data-i18n="quoteModalSub">Computed by Nokyma's exact decimal Money engine (zero IEEE-754 float drift) and formatted per CLDR locale.</p>
+      <div id="quote-modal-body"></div>
+    </div>
+  </div>
 
-    function getLang() {
-      return document.getElementById("langSelect").value || "en";
-    }
+  <!-- Toast Notifications -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-    function decodeJwtPayload(token) {
-      try {
-        const parts = token.split(".");
-        if (parts.length !== 3) return null;
-        const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-        const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-        return JSON.parse(atob(padded));
-      } catch (e) {
-        return null;
-      }
-    }
+  <footer class="footer">
+    <span>Nokyma AI-First Language · Pet Shop CQRS Showcase</span>
+    <span class="sep">·</span>
+    <a href="http://localhost:3000/d/nokyma-petshop" target="_blank" rel="noopener">Grafana (:3000)</a>
+    <span class="sep">·</span>
+    <a href="http://localhost:9090" target="_blank" rel="noopener">Prometheus (:9090)</a>
+    <span class="sep">·</span>
+    <a href="https://github.com/nokyma-lang/nokyma" target="_blank" rel="noopener">GitHub</a>
+  </footer>
 
-    async function apiFetch(method, path, bodyObj) {
-      const headers = { "Accept-Language": getLang() };
-      if (currentToken) headers["X-Nokyma-Token"] = currentToken;
-      if (bodyObj !== undefined) headers["Content-Type"] = "application/json";
-
-      const res = await fetch(path, {
-        method,
-        headers,
-        body: bodyObj !== undefined ? JSON.stringify(bodyObj) : undefined
-      });
-      const text = await res.text();
-      let parsed = text;
-      try { parsed = JSON.parse(text); } catch (_) {}
-
-      const badge = document.getElementById("lastStatusBadge");
-      badge.textContent = `${res.status} ${method} ${path}`;
-      badge.className = "badge " + (res.ok ? "ok" : (res.status === 403 ? "warn" : "err"));
-
-      document.getElementById("inspectorBox").textContent = JSON.stringify({
-        request: { method, path, acceptLanguage: getLang(), hasJwt: Boolean(currentToken) },
-        response: { status: res.status, body: parsed }
-      }, null, 2);
-
-      return { status: res.status, ok: res.ok, data: parsed, raw: text };
-    }
-
-    function updateAuthUI() {
-      const badge = document.getElementById("activeRoleBadge");
-      const box = document.getElementById("jwtClaimsBox");
-      document.getElementById("btnRoleAnon").classList.toggle("active-role", !currentToken);
-      const roles = currentClaims && currentClaims.roles ? String(currentClaims.roles) : "";
-      document.getElementById("btnRoleUser").classList.toggle("active-role", Boolean(currentToken) && !roles.includes("ADMIN"));
-      document.getElementById("btnRoleAdmin").classList.toggle("active-role", Boolean(currentToken) && roles.includes("ADMIN"));
-
-      if (!currentToken) {
-        badge.textContent = "Anonymous (No JWT)";
-        badge.className = "badge";
-        box.textContent = "No active JWT. Requests are sent anonymously (without X-Nokyma-Token).";
-      } else if (roles.includes("ADMIN")) {
-        badge.textContent = `ADMIN (${currentClaims.sub || "admin"})`;
-        badge.className = "badge admin";
-        box.textContent = JSON.stringify({ claims: currentClaims, tokenPreview: currentToken.slice(0, 42) + "..." }, null, 2);
-      } else {
-        badge.textContent = `USER (${currentClaims?.sub || "user"})`;
-        badge.className = "badge user";
-        box.textContent = JSON.stringify({ claims: currentClaims, tokenPreview: currentToken.slice(0, 42) + "..." }, null, 2);
-      }
-    }
-
-    function switchAnonymous() {
-      currentToken = "";
-      currentClaims = null;
-      updateAuthUI();
-      loadStats();
-    }
-
-    async function loginPreset(email, password) {
-      document.getElementById("loginEmail").value = email;
-      document.getElementById("loginPass").value = password;
-      await loginManual();
-    }
-
-    async function loginManual() {
-      const email = document.getElementById("loginEmail").value.trim();
-      const password = document.getElementById("loginPass").value;
-      const r = await apiFetch("POST", "/auth/login", { email, password });
-      if (r.ok && r.data && r.data.token) {
-        currentToken = r.data.token;
-        currentClaims = decodeJwtPayload(currentToken);
-        updateAuthUI();
-        await loadStats();
-      }
-    }
-
-    async function checkHealth() {
-      try {
-        const res = await fetch("/health");
-        const data = await res.json();
-        const b = document.getElementById("healthBadge");
-        b.textContent = data.ok ? "API Healthy" : "API Unhealthy";
-        b.className = "badge " + (data.ok ? "ok" : "err");
-      } catch (_) {
-        const b = document.getElementById("healthBadge");
-        b.textContent = "API Offline";
-        b.className = "badge err";
-      }
-    }
-
-    async function loadCatalog() {
-      const r = await apiFetch("GET", "/pets");
-      catalogItems = Array.isArray(r.data) ? r.data : [];
-      renderCatalog();
-    }
-
-    function renderCatalog() {
-      const q = document.getElementById("searchInput").value.trim().toLowerCase();
-      const cat = document.getElementById("catFilter").value;
-      const st = document.getElementById("statusFilter").value;
-
-      const filtered = catalogItems.filter((p) => {
-        const id = String(p._id || p.id || "").toLowerCase();
-        const name = String(p.name || "").toLowerCase();
-        if (q && !id.includes(q) && !name.includes(q)) return false;
-        if (cat && p.category !== cat) return false;
-        if (st && p.status !== st) return false;
-        return true;
-      });
-
-      const tbody = document.getElementById("catalogBody");
-      if (filtered.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" class="muted">No pets match the current filter in MongoDB pets_view.</td></tr>';
-        return;
-      }
-
-      tbody.innerHTML = filtered.map((p) => {
-        const id = String(p._id || p.id || "");
-        const name = String(p.name || "");
-        const category = String(p.category || "");
-        const cents = Number(p.price_cents || 0);
-        const price = (cents / 100).toFixed(2);
-        const status = String(p.status || "");
-        return `<tr>
-          <td><code>${escapeHtml(id)}</code></td>
-          <td>${escapeHtml(name)}</td>
-          <td>${escapeHtml(category)}</td>
-          <td>&euro;${price}</td>
-          <td><span class="badge">${escapeHtml(status)}</span></td>
-          <td class="row">
-            <button class="secondary" onclick="selectForQuote('${escapeAttr(id)}')">Quote</button>
-            <button class="danger" onclick="deletePet('${escapeAttr(id)}')">Delete</button>
-          </td>
-        </tr>`;
-      }).join("");
-    }
-
-    function selectForQuote(id) {
-      document.getElementById("quotePetId").value = id;
-      document.getElementById("petId").value = id;
-      fetchQuote();
-    }
-
-    async function fetchQuote() {
-      const id = document.getElementById("quotePetId").value.trim();
-      const cur = document.getElementById("quoteCurrency").value;
-      if (!id) return;
-      const r = await apiFetch("GET", `/pets/${encodeURIComponent(id)}/quote?currency=${encodeURIComponent(cur)}`);
-      document.getElementById("quoteResult").textContent = JSON.stringify(r.data, null, 2);
-    }
-
-    async function loadStats() {
-      const r = await apiFetch("GET", "/admin/stats");
-      if (r.ok && r.data) {
-        document.getElementById("statPg").textContent = r.data.pets_pg;
-        document.getElementById("statMongo").textContent = r.data.pets_view;
-        document.getElementById("statOutbox").textContent = r.data.outbox_pending;
-        document.getElementById("statStage").textContent = r.data.stage;
-      } else {
-        document.getElementById("statPg").textContent = r.status;
-        document.getElementById("statMongo").textContent = "-";
-        document.getElementById("statOutbox").textContent = "-";
-        document.getElementById("statStage").textContent = "denied";
-      }
-    }
-
-    async function createPet() {
-      const payload = {
-        id: document.getElementById("petId").value.trim(),
-        name: document.getElementById("petName").value.trim(),
-        category: document.getElementById("petCategory").value.trim(),
-        price_cents: Math.round(parseFloat(document.getElementById("petPrice").value || "0") * 100),
-        status: document.getElementById("petStatus").value
-      };
-      const r = await apiFetch("POST", "/pets", payload);
-      if (r.ok) {
-        await loadCatalog();
-        await loadStats();
-      }
-    }
-
-    async function updatePet() {
-      const id = document.getElementById("petId").value.trim();
-      if (!id) return;
-      const payload = {
-        name: document.getElementById("petName").value.trim(),
-        category: document.getElementById("petCategory").value.trim(),
-        price_cents: Math.round(parseFloat(document.getElementById("petPrice").value || "0") * 100),
-        status: document.getElementById("petStatus").value
-      };
-      const r = await apiFetch("PUT", `/pets/${encodeURIComponent(id)}`, payload);
-      if (r.ok) {
-        await loadCatalog();
-        await loadStats();
-      }
-    }
-
-    async function deletePet(id) {
-      const r = await apiFetch("DELETE", `/pets/${encodeURIComponent(id)}`);
-      if (r.ok) {
-        await loadCatalog();
-        await loadStats();
-      }
-    }
-
-    async function flushOutbox() {
-      const r = await apiFetch("POST", "/outbox/flush", {});
-      if (r.ok) {
-        await loadCatalog();
-        await loadStats();
-      }
-    }
-
-    async function testRbacWrite() {
-      await apiFetch("POST", "/pets", {
-        id: "pet-rbac-probe",
-        name: "RBAC Probe",
-        category: "cat",
-        price_cents: 9900,
-        status: "available"
-      });
-    }
-
-    function escapeHtml(s) {
-      return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-    }
-    function escapeAttr(s) {
-      return s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
-    }
-
-    checkHealth();
-    updateAuthUI();
-    loadCatalog();
-  </script>
+  <script src="/i18n.js"></script>
+  <script src="/app.js?v=2"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 {
-  "unauthorized_token": "No autorizado: cabecera X-Nokyma-Token ausente o inválida.",
-  "invalid_json": "Cuerpo JSON malformado.",
+  "unauthorized_token": "No autorizado: cabecera X-Nokyma-Token o Bearer JWT ausente o inválida.",
+  "invalid_json": "Cuerpo JSON malformado o validación de esquema fallida.",
   "missing_required_fields": "Faltan campos obligatorios: name, category y price_cents son requeridos.",
   "invalid_domain_price_or_name_rolled_back": "Nombre vacío o price_cents no positivo; la transacción PostgreSQL se revirtió automáticamente con Perceus.",
   "pet_not_found": "Mascota no encontrada en el modelo de escritura PostgreSQL.",
@@ -10,5 +10,11 @@
   "route_not_found": "Ruta no encontrada.",
   "invalid_credentials": "Correo o contraseña inválidos.",
   "forbidden_role": "Prohibido: tu rol JWT no tiene permiso para esta acción.",
-  "demo_login_disabled_in_prod": "Prohibido: las cuentas demo de login están deshabilitadas en prod."
+  "demo_login_disabled_in_prod": "Prohibido: las cuentas demo de login están deshabilitadas en prod.",
+  "shutdown_disabled_in_prod": "Prohibido: el apagado remoto HTTP está deshabilitado en prod.",
+  "pg_commit_failed": "Falló la confirmación (COMMIT) de la transacción PostgreSQL.",
+  "photo_too_large": "La fotografía supera el límite máximo de 2 MiB confinado por FsCap.",
+  "unsupported_image_format": "Formato o magic bytes no permitidos: solo se aceptan imágenes raster reales JPEG, PNG o WebP.",
+  "photo_not_found": "Esta mascota aún no tiene fotografía almacenada.",
+  "photo_storage_error": "Error al acceder al almacenamiento de fotos confinado por FsCap."
 }

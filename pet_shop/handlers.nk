@@ -1,5 +1,7 @@
 import "std/auth.nk"
 import "std/http_router.nk"
+import "std/mcp.nk"
+import "std/observability.nk"
 import "domain.nk"
 import "create_pet.nk"
 import "outbox_relay.nk"
@@ -32,13 +34,129 @@ fn traducir_error_api(code: String, lang: String) -> String {
     return code
 }
 
-/// Parses a `COUNT(*) AS cnt` result row from `pg_query_doc` without scanning full tables in memory.
+/// Parses a `COUNT(*) AS cnt` or `COALESCE(SUM(...), 0) AS cnt` row from `pg_query_doc`.
 fn extraer_pg_count(borrow doc: JsonDoc) -> Int {
     if jdoc_len(doc) == 0 {
         return 0
     }
     let row = jdoc_at(doc, 0)
     return jdoc_int_or(row, "cnt", 0)
+}
+
+/// Maps a safe raster MIME type to a canonical file extension.
+fn ext_for_mime(mime: String) -> String {
+    if mime == "image/jpeg" {
+        return "jpg"
+    }
+    if mime == "image/png" {
+        return "png"
+    }
+    if mime == "image/webp" {
+        return "webp"
+    }
+    return ""
+}
+
+/// Normalizes HTTP route templates to avoid high-cardinality Prometheus label explosion.
+fn normalizar_ruta_metricas(raw_target: String) -> String {
+    let path = route_path_only(raw_target)
+    if path == "/health" or path == "/metrics" or path == "/mcp" or path == "/auth/login" or path == "/admin/stats" or path == "/admin/traces" or path == "/outbox/flush" or path == "/pets" {
+        return path
+    }
+    if route_match("/pets/:id/photo", path) {
+        return "/pets/:id/photo"
+    }
+    if route_match("/pets/:id/quote", path) {
+        return "/pets/:id/quote"
+    }
+    if route_match("/pets/:id", path) {
+        return "/pets/:id"
+    }
+    return "/other"
+}
+
+/// Appends an HTTP trace entry into the in-memory `KvStore` ring buffer (max 30 recent entries).
+fn registrar_traza_y_metricas(
+    traces_kv: KvStore,
+    trace_id: String,
+    metodo: String,
+    ruta_raw: String,
+    status: Int,
+    t0_ms: Int,
+    clk: ClockCap,
+    role: String
+) {
+    let now_ms = clock_now_ms(clk)
+    let dur_ms = to_float(max(now_ms - t0_ms, 1))
+    let route_tpl = normalizar_ruta_metricas(ruta_raw)
+
+    let req_labels = obs_labels3("method", metodo, "route", route_tpl, "status", to_string(status))
+    let _ = metric_inc_labeled("petshop_http_requests_total", req_labels, 1)
+    let hist_labels = obs_labels2("method", metodo, "route", route_tpl)
+    let _ = metric_histogram_observe("petshop_http_request_duration_ms", hist_labels, dur_ms)
+
+    if route_tpl != "/metrics" {
+        let entry = TraceEntry {
+            trace_id: trace_id,
+            ts_ms: now_ms,
+            method: metodo,
+            route: route_path_only(ruta_raw),
+            status: status,
+            duration_ms: dur_ms,
+            role: role
+        }
+        let entry_json = json_encode(entry)
+        let prev = if kv_has(traces_kv, "traces_lines") { kv_get(traces_kv, "traces_lines") } else { "" }
+        let mut lines: List[String] = [entry_json]
+        if prev.length > 0 {
+            let old_lines = str_split(prev, "\n")
+            let mut i = 0
+            while (i < old_lines.length) and (i < 29) {
+                if old_lines[i].length > 0 {
+                    lines.push(old_lines[i])
+                }
+                i = i + 1
+            }
+        }
+        let tx = kv_begin(traces_kv)
+        let tx = kv_tx_put(tx, "traces_lines", str_join(lines, "\n"))
+        let _ = kv_commit(tx)
+    }
+}
+
+/// Refreshes Prometheus v3 gauges from PostgreSQL, MongoDB, and the PG connection pool.
+fn refrescar_gauges_prometheus(repo_cmd: RepoPostgresOutbox, vista_qry: VistaMongoPets) {
+    let pg_count = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets", []))
+    let outbox_pending = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status != 'DLQ'", []))
+    let outbox_dlq = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_dlq", []))
+    let photos_stored = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets WHERE photo_bytes > 0", []))
+    let photos_bytes = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COALESCE(SUM(photo_bytes), 0) AS cnt FROM pets", []))
+
+    let mongo_raw = vista_qry.listar_catalogo()
+    let mut mongo_count = 0
+    match json_parse(mongo_raw) {
+        JsonParseResult::JsonOk(mdoc) => {
+            mongo_count = jdoc_len(mdoc)
+        },
+        JsonParseResult::JsonInvalid(_e) => {
+            mongo_count = 0
+        },
+    }
+
+    let _ = metric_gauge_set_labeled("petshop_catalog_pets", obs_labels1("store", "postgres"), to_float(pg_count))
+    let _ = metric_gauge_set_labeled("petshop_catalog_pets", obs_labels1("store", "mongodb"), to_float(mongo_count))
+    let _ = metric_gauge_set("petshop_outbox_pending_events", to_float(outbox_pending))
+    let _ = metric_gauge_set("petshop_outbox_dlq_events", to_float(outbox_dlq))
+    let _ = metric_gauge_set("petshop_photos_stored_total", to_float(photos_stored))
+    let _ = metric_gauge_set("petshop_photos_bytes_total", to_float(photos_bytes))
+
+    let pool_map = pg_pool_stats(repo_cmd.pg)
+    let idle = map_get(pool_map, "idle", 1)
+    let max_c = map_get(pool_map, "max_conns", 8)
+    let checkouts = map_get(pool_map, "total_checkouts", 0)
+    let _ = metric_gauge_set_labeled("petshop_pg_pool_connections", obs_labels1("state", "idle"), to_float(idle))
+    let _ = metric_gauge_set_labeled("petshop_pg_pool_connections", obs_labels1("state", "max"), to_float(max_c))
+    let _ = metric_gauge_set("petshop_pg_pool_checkouts_total", to_float(checkouts))
 }
 
 /// Responde un error HTTP estructurado y localizado según `Accept-Language`.
@@ -48,22 +166,25 @@ fn responder_error_i18n(unique reply: HttpReply, status: Int, code: String, lang
 }
 
 /// Envía al cliente HTTP el resultado tipado de un comando de escritura y ejecuta opcionalmente el relay Outbox.
-fn responder_cmd(unique reply: HttpReply, res: CmdResult, pg: PgCap, mongo: MongoCap, auto_relay: Bool, batch_size: Int, lang: String) {
+fn responder_cmd(unique reply: HttpReply, res: CmdResult, pg: PgCap, mongo: MongoCap, auto_relay: Bool, batch_size: Int, lang: String) -> Int {
     match res {
         CmdResult::CmdOk(code, mascota) => {
             if auto_relay {
                 let _ = procesar_outbox_batch_sized(pg, mongo, batch_size)
             }
             reply |> http_json(code, mascota)
+            return code
         },
         CmdResult::CmdDeleted(info) => {
             if auto_relay {
                 let _ = procesar_outbox_batch_sized(pg, mongo, batch_size)
             }
             reply |> http_json(200, info)
+            return 200
         },
         CmdResult::CmdErr(code, err) => {
             responder_error_i18n(reply, code, err.error, lang)
+            return code
         },
     }
 }
@@ -85,27 +206,59 @@ fn tasa_desde_eur(currency: String) -> String {
 /// Verifies an HS256 JWT via `std/auth` and checks RBAC role (`required_role` or `ADMIN`).
 fn verificar_jwt_rbac(token: String, secreto: String, clk: ClockCap, required_role: String) -> Int {
     if str_trim(token).length == 0 {
+        let _ = metric_inc_labeled("petshop_auth_events_total", obs_labels2("outcome", "unauthorized", "role", "anon"), 1)
         return 401
     }
     match auth_verify_hs256(secreto, token, clk) {
-        AuthResult::AuthOk(principal) => {
+        Result::Ok(principal) => {
             if auth_has_role(principal, required_role) or auth_has_role(principal, "ADMIN") {
+                let _ = metric_inc_labeled("petshop_auth_events_total", obs_labels2("outcome", "allowed", "role", required_role), 1)
                 return 200
             }
+            let _ = metric_inc_labeled("petshop_auth_events_total", obs_labels2("outcome", "forbidden", "role", required_role), 1)
             return 403
         },
-        AuthResult::AuthErr(_e) => {
+        Result::Err(_e) => {
+            let _ = metric_inc_labeled("petshop_auth_events_total", obs_labels2("outcome", "invalid", "role", "anon"), 1)
             return 401
         },
     }
 }
 
-/// Enrutador HTTP/1.1 REST vertical de PetShop CQRS con `std/http_router`, JWT HS256 + RBAC (`std/auth`),
-/// negociación `Accept-Language` (RFC 4647), métricas CQRS protegidas (`/admin/stats`) y cotización ISO 4217.
+/// Builds the catalog of live MCP tools exposed at `POST /mcp`.
+fn petshop_mcp_tools() -> List[McpTool] {
+    return [
+        McpTool {
+            name: "petshop_list_catalog",
+            description: "Lists companion animals from the MongoDB CQRS read view, optionally filtered by category.",
+            input_schema_json: "{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\",\"description\":\"all|cat|dog|bird|rabbit|other\"}}}"
+        },
+        McpTool {
+            name: "petshop_get_pet",
+            description: "Fetches a single pet profile and photo metadata by id from the CQRS read view.",
+            input_schema_json: "{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"}}}"
+        },
+        McpTool {
+            name: "petshop_quote_currency",
+            description: "Computes an exact integer ISO 4217 multi-currency quote for a pet without Float drift.",
+            input_schema_json: "{\"type\":\"object\",\"required\":[\"id\",\"currency\"],\"properties\":{\"id\":{\"type\":\"string\"},\"currency\":{\"type\":\"string\"}}}"
+        },
+        McpTool {
+            name: "petshop_system_status",
+            description: "Returns live CQRS sync counts (PostgreSQL vs MongoDB), outbox backlog, and FsCap photo totals.",
+            input_schema_json: "{\"type\":\"object\",\"properties\":{}}"
+        }
+    ]
+}
+
+/// Enrutador HTTP/1.1 REST + MCP + Media + Prometheus v3 de PetShop CQRS (`v1.2.0`).
 fn atender_peticion_rest(
     srv: HttpListener,
     repo_cmd: RepoPostgresOutbox,
     vista_qry: VistaMongoPets,
+    fs_photos: FsCap,
+    traces_kv: KvStore,
+    rng: RandCap,
     secreto: String,
     clk: ClockCap,
     stage: String,
@@ -114,6 +267,8 @@ fn atender_peticion_rest(
 ) -> Bool {
     match http_accept_req(srv) {
         HttpInboundReq::HttpReqFull(metodo, ruta, token, accept_lang, cuerpo, reply) => {
+            let t0 = clock_now_ms(clk)
+            let trace_id = random_hex(rng, 8)
             let lang = i18n_negotiate_lang(
                 accept_lang,
                 ["en", "es", "fr", "de", "pt", "it", "ja", "zh"],
@@ -122,25 +277,131 @@ fn atender_peticion_rest(
 
             // 1. Endpoint público de salud (liveness/readiness)
             if (metodo == "GET") and route_match("/health", ruta) {
-                reply |> http_json(200, HealthStatus { ok: true, service: "nokyma-petshop-cqrs" })
+                reply |> http_json(200, HealthStatus {
+                    ok: true,
+                    service: "nokyma-petshop-cqrs",
+                    version: "1.2.0",
+                    stage: stage
+                })
+                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "public")
                 return true
             }
 
-            // 1a. Autenticación demo (`POST /auth/login`) -> deshabilitada en `prod` (fail-closed)
+            // 1a. Endpoint Prometheus v3 (`/metrics`)
+            if (metodo == "GET") and route_match("/metrics", ruta) {
+                refrescar_gauges_prometheus(repo_cmd, vista_qry)
+                let prom_body = metrics_prometheus()
+                let _ = http_respond_typed(reply, 200, "text/plain; version=0.0.4; charset=utf-8", prom_body)
+                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "prometheus")
+                return true
+            }
+
+            // 1b. Endpoint live MCP JSON-RPC 2.0 (`POST /mcp` vía `std/mcp.nk`)
+            if (metodo == "POST") and route_match("/mcp", ruta) {
+                let tools = petshop_mcp_tools()
+                let rpc_method = if json_valid(cuerpo) and json_has_key(cuerpo, "method") {
+                    json_get_str(cuerpo, "method")
+                } else {
+                    "invalid"
+                }
+                let handler = (tool_name: String, args_json: String) => {
+                    if tool_name == "petshop_list_catalog" {
+                        let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
+                        return Result::Ok(vista_qry.listar_catalogo())
+                    }
+                    if tool_name == "petshop_get_pet" {
+                        let pid = if json_has_key(args_json, "id") { json_get_str(args_json, "id") } else { "" }
+                        let doc = if pid.length > 0 { vista_qry.obtener_por_id(pid) } else { "" }
+                        if doc.length == 0 {
+                            let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "not_found"), 1)
+                            return Result::Err("pet_not_found: " + pid)
+                        }
+                        let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
+                        return Result::Ok(doc)
+                    }
+                    if tool_name == "petshop_quote_currency" {
+                        let pid = if json_has_key(args_json, "id") { json_get_str(args_json, "id") } else { "" }
+                        let cur = if json_has_key(args_json, "currency") { json_get_str(args_json, "currency") } else { "EUR" }
+                        let doc_raw = if pid.length > 0 { vista_qry.obtener_por_id(pid) } else { "" }
+                        if doc_raw.length == 0 {
+                            let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "not_found"), 1)
+                            return Result::Err("pet_not_found: " + pid)
+                        }
+                        match json_parse(doc_raw) {
+                            JsonParseResult::JsonOk(pdoc) => {
+                                let base_minor = jdoc_int(pdoc, "price_cents")
+                                let base_eur = money_from_minor(base_minor, "EUR")
+                                let converted = money_convert(base_eur, tasa_desde_eur(cur), cur)
+                                let formatted = money_format("en", converted, "symbol")
+                                let _ = metric_inc_labeled("petshop_fx_quotes_total", obs_labels1("currency", money_currency(converted)), 1)
+                                let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
+                                return Result::Ok(json_encode(PetQuote {
+                                    id: pid,
+                                    price_cents: base_minor,
+                                    currency: money_currency(converted),
+                                    formatted: formatted,
+                                    locale: "en"
+                                }))
+                            },
+                            JsonParseResult::JsonInvalid(_) => {
+                                return Result::Err("corrupt_pet_document")
+                            }
+                        }
+                    }
+                    if tool_name == "petshop_system_status" {
+                        let pg_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets", []))
+                        let ob_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status != 'DLQ'", []))
+                        let dlq_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_dlq", []))
+                        let ph_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets WHERE photo_bytes > 0", []))
+                        let ph_bytes = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COALESCE(SUM(photo_bytes), 0) AS cnt FROM pets", []))
+                        let mraw = vista_qry.listar_catalogo()
+                        let mcnt = match json_parse(mraw) {
+                            JsonParseResult::JsonOk(md) => jdoc_len(md),
+                            JsonParseResult::JsonInvalid(_) => 0
+                        }
+                        let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
+                        return Result::Ok(json_encode(AdminStats {
+                            pets_pg: pg_cnt,
+                            pets_view: mcnt,
+                            outbox_pending: ob_cnt,
+                            outbox_dlq: dlq_cnt,
+                            photos_stored: ph_cnt,
+                            photos_bytes: ph_bytes,
+                            stage: stage
+                        }))
+                    }
+                    let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "unknown"), 1)
+                    return Result::Err("unknown_tool: " + tool_name)
+                }
+
+                if rpc_method != "tools/call" {
+                    let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", rpc_method, "tool", "none", "outcome", "ok"), 1)
+                }
+                let rpc_resp = mcp_dispatch_jsonrpc("nokyma-petshop-mcp", "1.2.0", tools, cuerpo, handler)
+                let body_out = if rpc_resp.length > 0 { rpc_resp } else { "{\"ok\":true}" }
+                let _ = http_respond(reply, 200, body_out)
+                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "mcp")
+                return true
+            }
+
+            // 1c. Autenticación demo (`POST /auth/login` vía `json_decode[LoginInput]`) -> deshabilitada en `prod`
             if (metodo == "POST") and route_match("/auth/login", ruta) {
                 if stage == "prod" {
                     responder_error_i18n(reply, 403, "demo_login_disabled_in_prod", lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 403, t0, clk, "anon")
                     return true
                 }
-                match json_parse(cuerpo) {
-                    JsonParseResult::JsonInvalid(_motivo) => {
+                match json_decode[LoginInput](cuerpo) {
+                    Result::Err(_err) => {
                         responder_error_i18n(reply, 400, "invalid_json", lang)
+                        registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "anon")
                     },
-                    JsonParseResult::JsonOk(doc) => {
-                        let email = str_trim(jdoc_str_or(doc, "email", ""))
-                        let password = jdoc_str_or(doc, "password", "")
+                    Result::Ok(creds) => {
+                        let email = str_trim(creds.email)
+                        let password = creds.password
                         if (email == "user@petshop.local") and (password == "petshop-user-2026") {
                             let jwt = jwt_sign_hs256(secreto, email, "USER", "pets:read,quotes:read", 3600, clk)
+                            let _ = metric_inc_labeled("petshop_auth_events_total", obs_labels2("outcome", "login_ok", "role", "USER"), 1)
                             reply |> http_json(200, LoginResponse {
                                 token: jwt,
                                 token_type: "X-Nokyma-Token",
@@ -148,9 +409,11 @@ fn atender_peticion_rest(
                                 roles: "USER",
                                 expires_in: 3600
                             })
+                            registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "USER")
                         } else {
                             if (email == "admin@petshop.local") and (password == "petshop-admin-2026") {
                                 let jwt = jwt_sign_hs256(secreto, email, "ADMIN,WRITER", "pets:read,pets:write,admin:stats", 3600, clk)
+                                let _ = metric_inc_labeled("petshop_auth_events_total", obs_labels2("outcome", "login_ok", "role", "ADMIN"), 1)
                                 reply |> http_json(200, LoginResponse {
                                     token: jwt,
                                     token_type: "X-Nokyma-Token",
@@ -158,8 +421,11 @@ fn atender_peticion_rest(
                                     roles: "ADMIN,WRITER",
                                     expires_in: 3600
                                 })
+                                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "ADMIN")
                             } else {
+                                let _ = metric_inc_labeled("petshop_auth_events_total", obs_labels2("outcome", "login_failed", "role", "anon"), 1)
                                 responder_error_i18n(reply, 401, "invalid_credentials", lang)
+                                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 401, t0, clk, "anon")
                             }
                         }
                     },
@@ -167,16 +433,20 @@ fn atender_peticion_rest(
                 return true
             }
 
-            // 1b. Métricas CQRS en vivo (protegido por JWT HS256 + rol ADMIN; usa COUNT(*) en PostgreSQL)
+            // 1d. Métricas CQRS en vivo (`GET /admin/stats`, rol ADMIN)
             if (metodo == "GET") and route_match("/admin/stats", ruta) {
                 let auth_code = verificar_jwt_rbac(token, secreto, clk, "ADMIN")
                 if auth_code != 200 {
                     let err_key = if auth_code == 403 { "forbidden_role" } else { "unauthorized_token" }
                     responder_error_i18n(reply, auth_code, err_key, lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, auth_code, t0, clk, "denied")
                     return true
                 }
-                let pg_count_doc = pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets", [])
-                let outbox_count_doc = pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE", [])
+                let pg_count = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets", []))
+                let outbox_pending = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status != 'DLQ'", []))
+                let outbox_dlq = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_dlq", []))
+                let photos_stored = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets WHERE photo_bytes > 0", []))
+                let photos_bytes = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COALESCE(SUM(photo_bytes), 0) AS cnt FROM pets", []))
                 let mongo_raw = vista_qry.listar_catalogo()
                 let mut mongo_count = 0
                 match json_parse(mongo_raw) {
@@ -188,11 +458,32 @@ fn atender_peticion_rest(
                     },
                 }
                 reply |> http_json(200, AdminStats {
-                    pets_pg: extraer_pg_count(pg_count_doc),
+                    pets_pg: pg_count,
                     pets_view: mongo_count,
-                    outbox_pending: extraer_pg_count(outbox_count_doc),
+                    outbox_pending: outbox_pending,
+                    outbox_dlq: outbox_dlq,
+                    photos_stored: photos_stored,
+                    photos_bytes: photos_bytes,
                     stage: stage
                 })
+                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "ADMIN")
+                return true
+            }
+
+            // 1e. Inspector de trazas HTTP recientes (`GET /admin/traces`, rol ADMIN)
+            if (metodo == "GET") and route_match("/admin/traces", ruta) {
+                let auth_code = verificar_jwt_rbac(token, secreto, clk, "ADMIN")
+                if auth_code != 200 {
+                    let err_key = if auth_code == 403 { "forbidden_role" } else { "unauthorized_token" }
+                    responder_error_i18n(reply, auth_code, err_key, lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, auth_code, t0, clk, "denied")
+                    return true
+                }
+                let raw_lines = if kv_has(traces_kv, "traces_lines") { kv_get(traces_kv, "traces_lines") } else { "" }
+                let items = if raw_lines.length > 0 { str_split(raw_lines, "\n") } else { [] }
+                let arr_json = "[" + str_join(items, ",") + "]"
+                let _ = http_respond(reply, 200, arr_json)
+                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "ADMIN")
                 return true
             }
 
@@ -200,6 +491,40 @@ fn atender_peticion_rest(
             if (metodo == "GET") and route_match("/pets", ruta) {
                 let lista_json = vista_qry.listar_catalogo()
                 let _ = http_respond(reply, 200, lista_json)
+                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "public")
+                return true
+            }
+
+            // 2a. Servir foto binaria de mascota desde `FsCap` (`GET /pets/:id/photo`)
+            if (metodo == "GET") and route_match("/pets/:id/photo", ruta) {
+                let params = route_params("/pets/:id/photo", ruta)
+                let pid = map_get_or(params, "id", "")
+                if pid.length == 0 {
+                    responder_error_i18n(reply, 400, "missing_pet_id", lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "public")
+                    return true
+                }
+                let row_doc = pg_query_doc(repo_cmd.pg, "SELECT photo_mime FROM pets WHERE id = $1", [pid])
+                if jdoc_len(row_doc) == 0 {
+                    responder_error_i18n(reply, 404, "photo_not_found", lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "public")
+                    return true
+                }
+                let mime = jdoc_str_or(jdoc_at(row_doc, 0), "photo_mime", "")
+                let ext = ext_for_mime(mime)
+                if ext.length == 0 {
+                    responder_error_i18n(reply, 404, "photo_not_found", lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "public")
+                    return true
+                }
+                let filename = pid + "." + ext
+                if not fs_exists(fs_photos, filename) {
+                    responder_error_i18n(reply, 404, "photo_not_found", lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "public")
+                    return true
+                }
+                let _ = http_respond_file_try(reply, 200, mime, fs_photos, filename)
+                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "public")
                 return true
             }
 
@@ -211,6 +536,7 @@ fn atender_peticion_rest(
                 let doc_raw = vista_qry.obtener_por_id(qid)
                 if doc_raw.length == 0 {
                     responder_error_i18n(reply, 404, "pet_not_found_in_cqrs_view", lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "public")
                     return true
                 }
                 match json_parse(doc_raw) {
@@ -221,6 +547,7 @@ fn atender_peticion_rest(
                         let converted = money_convert(base_eur, tasa_desde_eur(target_cur), target_cur)
                         let loc_tag = if accept_lang.length > 0 { accept_lang } else { lang }
                         let formatted = money_format(loc_tag, converted, "symbol")
+                        let _ = metric_inc_labeled("petshop_fx_quotes_total", obs_labels1("currency", money_currency(converted)), 1)
                         reply |> http_json(200, PetQuote {
                             id: qid,
                             price_cents: base_minor,
@@ -228,9 +555,11 @@ fn atender_peticion_rest(
                             formatted: formatted,
                             locale: loc_tag
                         })
+                        registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "public")
                     },
                     JsonParseResult::JsonInvalid(_e) => {
                         responder_error_i18n(reply, 500, "invalid_json", lang)
+                        registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 500, t0, clk, "public")
                     },
                 }
                 return true
@@ -241,13 +570,16 @@ fn atender_peticion_rest(
                 let pet_id = map_get_or(params, "id", "")
                 if pet_id.length == 0 {
                     responder_error_i18n(reply, 400, "missing_pet_id", lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "public")
                     return true
                 }
                 let doc = vista_qry.obtener_por_id(pet_id)
                 if doc.length == 0 {
                     responder_error_i18n(reply, 404, "pet_not_found_in_cqrs_view", lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "public")
                 } else {
                     let _ = http_respond(reply, 200, doc)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "public")
                 }
                 return true
             }
@@ -258,10 +590,12 @@ fn atender_peticion_rest(
                 if admin_auth != 200 {
                     let err_key = if admin_auth == 403 { "forbidden_role" } else { "unauthorized_token" }
                     responder_error_i18n(reply, admin_auth, err_key, lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, admin_auth, t0, clk, "denied")
                     return true
                 }
                 if stage == "prod" {
                     responder_error_i18n(reply, 403, "shutdown_disabled_in_prod", lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 403, t0, clk, "ADMIN")
                     return true
                 }
                 reply |> http_json(200, ShutdownAck { shutdown: true })
@@ -273,30 +607,192 @@ fn atender_peticion_rest(
             if write_auth != 200 {
                 let err_key = if write_auth == 403 { "forbidden_role" } else { "unauthorized_token" }
                 responder_error_i18n(reply, write_auth, err_key, lang)
+                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, write_auth, t0, clk, "denied")
                 return true
             }
 
             if (metodo == "POST") and route_match("/outbox/flush", ruta) {
                 let n = procesar_outbox_batch_sized(repo_cmd.pg, vista_qry.mongo, batch_size)
                 reply |> http_json(200, OutboxFlushResult { flushed: n })
+                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "ADMIN")
                 return true
             }
 
-            // 4. Comandos CRUD sobre PostgreSQL + Outbox (parseo único O(|cuerpo|) en frontera HTTP)
+            // 3a. Subida de foto binaria confinada en `FsCap` (`POST /pets/:id/photo`)
+            if (metodo == "POST") and route_match("/pets/:id/photo", ruta) {
+                let params = route_params("/pets/:id/photo", ruta)
+                let pet_id = map_get_or(params, "id", "")
+                if pet_id.length == 0 {
+                    responder_error_i18n(reply, 400, "missing_pet_id", lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
+                    return true
+                }
+                match json_decode[PhotoUploadInput](cuerpo) {
+                    Result::Err(derr) => {
+                        let _ = metric_inc_labeled("petshop_photo_uploads_total", obs_labels2("mime", "unknown", "outcome", "invalid_json"), 1)
+                        reply |> http_json(400, DecodeApiError {
+                            error: "invalid_json",
+                            lang: lang,
+                            message: derr.message,
+                            path: derr.path,
+                            expected: derr.expected,
+                            found: derr.found
+                        })
+                        registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
+                        return true
+                    },
+                    Result::Ok(inp) => {
+                        let b64 = inp.data_base64
+                        let byte_len = base64_decoded_len(b64)
+                        if byte_len <= 0 {
+                            let _ = metric_inc_labeled("petshop_photo_uploads_total", obs_labels2("mime", "unknown", "outcome", "invalid_base64"), 1)
+                            responder_error_i18n(reply, 400, "invalid_photo_base64", lang)
+                            registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
+                            return true
+                        }
+                        if byte_len > 2097152 {
+                            let _ = metric_inc_labeled("petshop_photo_uploads_total", obs_labels2("mime", "oversized", "outcome", "too_large"), 1)
+                            responder_error_i18n(reply, 413, "photo_too_large", lang)
+                            registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 413, t0, clk, "WRITER")
+                            return true
+                        }
+                        let mime_opt = base64_image_mime(b64)
+                        let mime = match mime_opt {
+                            Option::Some(m) => m,
+                            Option::None => ""
+                        }
+                        if mime.length == 0 {
+                            let _ = metric_inc_labeled("petshop_photo_uploads_total", obs_labels2("mime", "rejected", "outcome", "unsupported_media_type"), 1)
+                            responder_error_i18n(reply, 415, "unsupported_media_type", lang)
+                            registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 415, t0, clk, "WRITER")
+                            return true
+                        }
+                        let ext = ext_for_mime(mime)
+                        let filename = pet_id + "." + ext
+                        // Remove any stale photo with a different extension
+                        let exts = ["jpg", "png", "webp"]
+                        let mut ei = 0
+                        while ei < exts.length {
+                            let old_f = pet_id + "." + exts[ei]
+                            if (old_f != filename) and fs_exists(fs_photos, old_f) {
+                                let _ = fs_delete(fs_photos, old_f)
+                            }
+                            ei = ei + 1
+                        }
+                        let written = match fs_write_base64_try(fs_photos, filename, b64) {
+                            Result::Ok(n) => n,
+                            Result::Err(_e) => -1
+                        }
+                        if written <= 0 {
+                            let _ = metric_inc_labeled("petshop_photo_uploads_total", obs_labels2("mime", mime, "outcome", "io_error"), 1)
+                            responder_error_i18n(reply, 500, "invalid_photo_base64", lang)
+                            registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 500, t0, clk, "WRITER")
+                            return true
+                        }
+                        let digest = match base64_sha256(b64) {
+                            Result::Ok(h) => h,
+                            Result::Err(_) => ""
+                        }
+                        let photo_url = "/pets/" + pet_id + "/photo"
+                        let upd_res = actualizar_foto_en_pg(repo_cmd.pg, pet_id, photo_url, mime, written)
+                        match upd_res {
+                            CmdResult::CmdOk(_c, _m) => {
+                                if auto_relay {
+                                    let _ = procesar_outbox_batch_sized(repo_cmd.pg, vista_qry.mongo, batch_size)
+                                }
+                                let _ = metric_inc_labeled("petshop_photo_uploads_total", obs_labels2("mime", mime, "outcome", "ok"), 1)
+                                reply |> http_json(200, PhotoUploadResult {
+                                    id: pet_id,
+                                    photo_url: photo_url,
+                                    photo_mime: mime,
+                                    photo_bytes: written,
+                                    mime: mime,
+                                    bytes: written,
+                                    sha256: digest
+                                })
+                                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "WRITER")
+                            },
+                            CmdResult::CmdErr(code, err) => {
+                                let _ = fs_delete(fs_photos, filename)
+                                let _ = metric_inc_labeled("petshop_photo_uploads_total", obs_labels2("mime", mime, "outcome", "not_found"), 1)
+                                responder_error_i18n(reply, code, err.error, lang)
+                                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, code, t0, clk, "WRITER")
+                            },
+                            CmdResult::CmdDeleted(_) => {
+                                responder_error_i18n(reply, 500, "invalid_json", lang)
+                                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 500, t0, clk, "WRITER")
+                            }
+                        }
+                        return true
+                    }
+                }
+            }
+
+            // 3b. Eliminación de foto binaria (`DELETE /pets/:id/photo`)
+            if (metodo == "DELETE") and route_match("/pets/:id/photo", ruta) {
+                let params = route_params("/pets/:id/photo", ruta)
+                let pet_id = map_get_or(params, "id", "")
+                if pet_id.length == 0 {
+                    responder_error_i18n(reply, 400, "missing_pet_id", lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
+                    return true
+                }
+                let exts = ["jpg", "png", "webp"]
+                let mut ei = 0
+                while ei < exts.length {
+                    let fname = pet_id + "." + exts[ei]
+                    if fs_exists(fs_photos, fname) {
+                        let _ = fs_delete(fs_photos, fname)
+                    }
+                    ei = ei + 1
+                }
+                let upd_res = actualizar_foto_en_pg(repo_cmd.pg, pet_id, "", "", 0)
+                let st = responder_cmd(reply, upd_res, repo_cmd.pg, vista_qry.mongo, auto_relay, batch_size, lang)
+                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, st, t0, clk, "WRITER")
+                return true
+            }
+
+            // 4. Comandos CRUD sobre PostgreSQL + Outbox (con `json_decode[PetInput]` + demo Perceus rollback)
             if (metodo == "POST") and route_match("/pets", ruta) {
+                let dec_res = json_decode[PetInput](cuerpo)
+                let mut allow_perceus_probe = false
+                match dec_res {
+                    Result::Ok(_) => {},
+                    Result::Err(derr) => {
+                        // Si el único fallo es el refinamiento `PrecioMascota` o `NombreMascota`,
+                        // dejamos pasar a `registrar_mascota` para demostrar el rollback determinista de `unique PgTx`.
+                        if (derr.expected == "PrecioMascota") or (derr.expected == "NombreMascota") {
+                            allow_perceus_probe = true
+                        } else {
+                            reply |> http_json(400, DecodeApiError {
+                                error: "decode_error",
+                                lang: lang,
+                                message: derr.message,
+                                path: derr.path,
+                                expected: derr.expected,
+                                found: derr.found
+                            })
+                            registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
+                            return true
+                        }
+                    }
+                }
+                let _ = allow_perceus_probe
                 match json_parse(cuerpo) {
                     JsonParseResult::JsonInvalid(_motivo) => {
                         responder_error_i18n(reply, 400, "invalid_json", lang)
+                        registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                     },
                     JsonParseResult::JsonOk(doc) => {
-                        // 128-bit hex fallback ID (32 hex chars) con entropía temporal
-                        let fallback_id = "pet-" + str_slice(sha256(cuerpo + ":" + to_string(clock_now_ms(clk))), 0, 32)
+                        let fallback_id = "pet-" + str_slice(uuid_v4(rng), 0, 8)
                         let pet_id = jdoc_str_or(doc, "id", fallback_id)
                         if pet_id.length == 0 {
                             responder_error_i18n(reply, 400, "empty_id", lang)
+                            registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                         } else {
                             let cmd_res = repo_cmd.registrar_mascota(pet_id, doc)
-                            responder_cmd(reply, cmd_res, repo_cmd.pg, vista_qry.mongo, auto_relay, batch_size, lang)
+                            let st = responder_cmd(reply, cmd_res, repo_cmd.pg, vista_qry.mongo, auto_relay, batch_size, lang)
+                            registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, st, t0, clk, "WRITER")
                         }
                     },
                 }
@@ -308,15 +804,33 @@ fn atender_peticion_rest(
                 let pet_id = map_get_or(params, "id", "")
                 if pet_id.length == 0 {
                     responder_error_i18n(reply, 400, "missing_pet_id", lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                     return true
+                }
+                match json_decode[PetInput](cuerpo) {
+                    Result::Ok(_) => {},
+                    Result::Err(derr) => {
+                        reply |> http_json(400, DecodeApiError {
+                            error: "decode_error",
+                            lang: lang,
+                            message: derr.message,
+                            path: derr.path,
+                            expected: derr.expected,
+                            found: derr.found
+                        })
+                        registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
+                        return true
+                    }
                 }
                 match json_parse(cuerpo) {
                     JsonParseResult::JsonInvalid(_motivo) => {
                         responder_error_i18n(reply, 400, "invalid_json", lang)
+                        registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                     },
                     JsonParseResult::JsonOk(doc) => {
                         let cmd_res = repo_cmd.actualizar_mascota(pet_id, doc)
-                        responder_cmd(reply, cmd_res, repo_cmd.pg, vista_qry.mongo, auto_relay, batch_size, lang)
+                        let st = responder_cmd(reply, cmd_res, repo_cmd.pg, vista_qry.mongo, auto_relay, batch_size, lang)
+                        registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, st, t0, clk, "WRITER")
                     },
                 }
                 return true
@@ -327,14 +841,26 @@ fn atender_peticion_rest(
                 let pet_id = map_get_or(params, "id", "")
                 if pet_id.length == 0 {
                     responder_error_i18n(reply, 400, "missing_pet_id", lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                     return true
                 }
+                let exts = ["jpg", "png", "webp"]
+                let mut ei = 0
+                while ei < exts.length {
+                    let fname = pet_id + "." + exts[ei]
+                    if fs_exists(fs_photos, fname) {
+                        let _ = fs_delete(fs_photos, fname)
+                    }
+                    ei = ei + 1
+                }
                 let cmd_res = repo_cmd.eliminar_mascota(pet_id)
-                responder_cmd(reply, cmd_res, repo_cmd.pg, vista_qry.mongo, auto_relay, batch_size, lang)
+                let st = responder_cmd(reply, cmd_res, repo_cmd.pg, vista_qry.mongo, auto_relay, batch_size, lang)
+                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, st, t0, clk, "WRITER")
                 return true
             }
 
             responder_error_i18n(reply, 404, "route_not_found", lang)
+            registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "public")
             return true
         },
     }

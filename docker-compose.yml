@@ -8,7 +8,6 @@ services:
       POSTGRES_DB: ${PG_DB:-petshop}
     volumes:
       - pg_data:/var/lib/postgresql/data
-    # Not exposed on host 0.0.0.0 — reachable only on the internal Compose network
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-nokyma} -d ${PG_DB:-petshop}"]
       interval: 3s
@@ -23,7 +22,6 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASS:?Set MONGO_PASS in .env before starting}
     volumes:
       - mongo_data:/data/db
-    # Not exposed on host 0.0.0.0 — reachable only on the internal Compose network
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
       interval: 3s
@@ -35,14 +33,16 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: nokyma-examples-petshop-api
+    restart: on-failure:5
     depends_on:
       postgres:
         condition: service_healthy
       mongodb:
         condition: service_healthy
     environment:
-      NOKYMA_STAGE: ${NOKYMA_STAGE:-prod}
+      NOKYMA_STAGE: ${NOKYMA_STAGE:-dev}
       NOKYMA_CONFIG_DIR: /app/pet_shop/config
+      PHOTOS_DIR: /app/data/photos
       PG_USER: ${PG_USER:-nokyma}
       PG_DB: ${PG_DB:-petshop}
       PG_PASS: ${PG_PASS:?Set PG_PASS in .env before starting}
@@ -55,13 +55,15 @@ services:
       NOKYMA_CFG__postgres__database: ${PG_DB:-petshop}
       NOKYMA_CFG__mongodb__endpoint: mongodb:27017
       NOKYMA_CFG__http__bind_addr: 0.0.0.0:8080
+    volumes:
+      - photos_data:/app/data/photos
     expose:
       - "8080"
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health >/dev/null || exit 1"]
       interval: 5s
       timeout: 3s
-      retries: 10
+      retries: 15
       start_period: 5s
 
   petshop-web:
@@ -76,6 +78,44 @@ services:
     ports:
       - "127.0.0.1:8080:80"
 
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    container_name: nokyma-examples-prometheus
+    depends_on:
+      petshop-api:
+        condition: service_healthy
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=24h"
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prom_data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    container_name: nokyma-examples-grafana
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASS:-nokyma-grafana-2026}
+      GF_SECURITY_ALLOW_EMBEDDING: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_LIVE_MAX_CONNECTIONS: "0"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/nokyma-petshop.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+
 volumes:
   pg_data:
   mongo_data:
+  photos_data:
+  prom_data:
+  grafana_data:

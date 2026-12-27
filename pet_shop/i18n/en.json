@@ -1,6 +1,6 @@
 {
-  "unauthorized_token": "Unauthorized: missing or invalid X-Nokyma-Token header.",
-  "invalid_json": "Malformed JSON request body.",
+  "unauthorized_token": "Unauthorized: missing or invalid X-Nokyma-Token / Bearer JWT.",
+  "invalid_json": "Malformed JSON request body or failed schema validation.",
   "missing_required_fields": "Missing required fields: name, category, and price_cents are mandatory.",
   "invalid_domain_price_or_name_rolled_back": "Invalid name or non-positive price_cents; PostgreSQL transaction was rolled back automatically by Perceus.",
   "pet_not_found": "Pet not found in PostgreSQL write model.",
@@ -10,5 +10,11 @@
   "route_not_found": "Endpoint route not found.",
   "invalid_credentials": "Invalid email or password.",
   "forbidden_role": "Forbidden: your JWT role does not have permission for this action.",
-  "demo_login_disabled_in_prod": "Forbidden: demo login accounts are disabled in prod stage."
+  "demo_login_disabled_in_prod": "Forbidden: demo login accounts are disabled in prod stage.",
+  "shutdown_disabled_in_prod": "Forbidden: graceful HTTP shutdown endpoint is disabled in prod stage.",
+  "pg_commit_failed": "PostgreSQL transaction commit failed.",
+  "photo_too_large": "Uploaded photo exceeds the 2 MiB FsCap quota limit.",
+  "unsupported_image_format": "Unsupported media magic bytes: only real JPEG, PNG, and WebP raster images are permitted.",
+  "photo_not_found": "No photo is stored yet for this companion animal.",
+  "photo_storage_error": "Sandboxed FsCap photo storage operation failed."
 }

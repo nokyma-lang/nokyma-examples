@@ -1,10 +1,16 @@
--- PetShop CQRS Canonical PostgreSQL 16 Schema (usable via `nokymac migrate up`)
+-- PetShop CQRS Canonical PostgreSQL 16 Schema (v1.2.0 — includes photo metadata & pet profile)
 CREATE TABLE IF NOT EXISTS pets (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     category TEXT NOT NULL,
+    breed TEXT NOT NULL DEFAULT '',
+    age_months INTEGER NOT NULL DEFAULT 0 CHECK (age_months >= 0),
     price_cents BIGINT NOT NULL CHECK (price_cents > 0),
-    status TEXT NOT NULL
+    status TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    photo_url TEXT NOT NULL DEFAULT '',
+    photo_mime TEXT NOT NULL DEFAULT '',
+    photo_bytes INTEGER NOT NULL DEFAULT 0 CHECK (photo_bytes >= 0)
 );
 
 CREATE TABLE IF NOT EXISTS outbox_events (
