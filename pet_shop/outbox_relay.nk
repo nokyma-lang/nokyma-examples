@@ -17,14 +17,15 @@ impl QueryViewPets for VistaMongoPets {
     }
 }
 
-/// Drena hasta `batch_size` eventos pendientes de `outbox_events` en 3 fases sin retener locks PG durante I/O remoto:
-/// 1. Claim corto en `PgTx` (`FOR UPDATE SKIP LOCKED` -> `status = 'PROCESSING'`) + `pg_commit`.
-/// 2. Proyección remota idempotente a MongoDB 7 fuera de toda transacción SQL.
-/// 3. ACK (`PUBLISHED`) o reintento/DLQ en una segunda `PgTx` corta.
+/// Drena hasta `batch_size` eventos pendientes de `outbox_events` en 3 fases sin retener locks PG durante I/O remoto,
+/// emitiendo métricas Prometheus v3 (`petshop_outbox_events_total`, `petshop_outbox_relay_duration_ms`).
 fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, batch_size: Int) -> Int
     requires batch_size > 0
     ensures result >= 0
 {
+    let clk = clock_system()
+    let t0 = clock_now_ms(clk)
+
     // Fase 1: Claim corto en PostgreSQL (sin llamadas remotas dentro de la transacción)
     let claim_tx = pg_begin(pg)
     let sql_claim = "UPDATE outbox_events SET status = 'PROCESSING' WHERE id IN (SELECT id FROM outbox_events WHERE published = FALSE AND status = 'PENDING' ORDER BY id ASC LIMIT CAST($1 AS INTEGER) FOR UPDATE SKIP LOCKED) RETURNING id, event_type, aggregate_id, payload_json, retry_count"
@@ -72,6 +73,8 @@ fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, batch_size: Int) -> I
                 match pg_commit(ack_tx) {
                     PgCommitResult::Ok(_) => {
                         publicados = publicados + 1
+                        let ev_labels = map_new() |> map_set("event_type", ev_tipo) |> map_set("outcome", "published")
+                        let _ = metric_inc_labeled("petshop_outbox_events_total", ev_labels, 1)
                     },
                     PgCommitResult::Err(_) => {},
                 }
@@ -81,13 +84,22 @@ fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, batch_size: Int) -> I
                 if next_retry >= 3 {
                     ack_tx = pg_tx_exec(ack_tx, "UPDATE outbox_events SET status = 'DLQ', retry_count = CAST($2 AS INTEGER) WHERE id = CAST($1 AS INTEGER)", [to_string(ev_id), to_string(next_retry)])
                     ack_tx = pg_tx_exec(ack_tx, "INSERT INTO outbox_dlq (outbox_event_id, event_type, aggregate_id, payload_json, reason) VALUES (CAST($1 AS INTEGER), $2, $3, $4, $5)", [to_string(ev_id), ev_tipo, agg_id, payload, "projection_failed_after_3_retries"])
+                    let dlq_labels = map_new() |> map_set("event_type", ev_tipo) |> map_set("outcome", "dlq")
+                    let _ = metric_inc_labeled("petshop_outbox_events_total", dlq_labels, 1)
                 } else {
                     ack_tx = pg_tx_exec(ack_tx, "UPDATE outbox_events SET status = 'PENDING', retry_count = CAST($2 AS INTEGER) WHERE id = CAST($1 AS INTEGER)", [to_string(ev_id), to_string(next_retry)])
+                    let ret_labels = map_new() |> map_set("event_type", ev_tipo) |> map_set("outcome", "retry")
+                    let _ = metric_inc_labeled("petshop_outbox_events_total", ret_labels, 1)
                 }
                 let _ = pg_commit(ack_tx)
             }
             idx = idx + 1
         }
+    }
+
+    if total > 0 {
+        let elapsed_ms = to_float(max(clock_now_ms(clk) - t0, 1))
+        let _ = metric_histogram_observe("petshop_outbox_relay_duration_ms", map_new(), elapsed_ms)
     }
 
     return publicados

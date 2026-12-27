@@ -4,13 +4,15 @@
 
 import "handlers.nk"
 
-task loop_servidor_e2e(srv: HttpListener, pg: PgCap, mongo: MongoCap, secreto: String, clk: ClockCap) {
+task loop_servidor_e2e(srv: HttpListener, pg: PgCap, mongo: MongoCap, fs_photos: FsCap, secreto: String, clk: ClockCap) {
     let repo_cmd = RepoPostgresOutbox { pg: pg }
     let vista_qry = VistaMongoPets { mongo: mongo }
+    let traces_kv = kv_open()
+    let rng = rand_seeded(2026)
     let mut activo = true
     while activo {
         // auto_relay = false para demostrar la separación física PG Write -> Outbox Relay -> Mongo CQRS Read
-        activo = atender_peticion_rest(srv, repo_cmd, vista_qry, secreto, clk, "dev", false, 50)
+        activo = atender_peticion_rest(srv, repo_cmd, vista_qry, fs_photos, traces_kv, rng, secreto, clk, "dev", false, 50)
     }
 }
 
@@ -65,6 +67,7 @@ fn main() -> String {
     let _ = mongo_delete_one(mongo, "pets_view", "pet-luna")
     let _ = mongo_delete_one(mongo, "pets_view", "pet-ghost")
 
+    let fs_photos = fs_sandbox("pet_shop/data/e2e_photos")
     let secreto = "e2e-jwt-hs256-petshop-secret-key"
     let clk = clock_fixed(1770000000000)
     let srv = http_listen(net, "127.0.0.1:0")
@@ -73,10 +76,14 @@ fn main() -> String {
     let mut resumen = ""
 
     sync {
-        spawn loop_servidor_e2e(srv, pg, mongo, secreto, clk)
+        spawn loop_servidor_e2e(srv, pg, mongo, fs_photos, secreto, clk)
 
-        // 1. Healthcheck y lectura anónima pública (200)
+        // 1. Healthcheck, /metrics Prometheus v3, /mcp tools/list y lectura anónima pública (200)
         let r_health = http_get(net, base_url + "/health") |> extraer_http
+        let r_metrics = http_get(net, base_url + "/metrics") |> extraer_http
+        assert(str_starts_with(r_metrics, "200:") and str_contains(r_metrics, "# TYPE petshop_"), "GET /metrics must return Prometheus v3 families")
+        let r_mcp = http_post_json(net, base_url + "/mcp", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", "") |> extraer_http
+        assert(str_starts_with(r_mcp, "200:") and str_contains(r_mcp, "petshop_list_catalog"), "POST /mcp tools/list must expose petshop tools")
         let r_anon_list = http_get(net, base_url + "/pets") |> extraer_http
         assert(str_starts_with(r_anon_list, "200:"), "Anonymous GET /pets must return 200")
 
@@ -100,6 +107,14 @@ fn main() -> String {
         // 4. CREATE (POST /pets con ADMIN JWT) -> escribe en PostgreSQL + outbox_events (published=false)
         let r_create = http_post_json(net, base_url + "/pets", "{\"id\":\"pet-luna\",\"name\":\"Luna\",\"category\":\"cat\",\"price_cents\":12050,\"status\":\"available\"}", jwt_admin) |> extraer_http
         assert(str_starts_with(r_create, "201:"), "POST /pets with ADMIN JWT must succeed")
+
+        // 4b. Magic-byte sniffing: SVG disfrazado -> 415 Unsupported Media Type; PNG real -> 200
+        let svg_b64 = base64_encode("<svg onload=alert(1)></svg>")
+        let r_svg = http_post_json(net, base_url + "/pets/pet-luna/photo", "{\"data_base64\":\"" + svg_b64 + "\"}", jwt_admin) |> extraer_http
+        assert(str_starts_with(r_svg, "415:"), "SVG payload must be rejected with 415")
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        let r_png = http_post_json(net, base_url + "/pets/pet-luna/photo", "{\"data_base64\":\"" + png_b64 + "\"}", jwt_admin) |> extraer_http
+        assert(str_starts_with(r_png, "200:"), "Valid 1x1 PNG must succeed")
 
         // 5. Antes del Outbox Relay, MongoDB aún no tiene la proyección CQRS -> 404
         let r_before_flush = http_get(net, base_url + "/pets/pet-luna") |> extraer_http

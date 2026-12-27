@@ -1,13 +1,103 @@
-// Punto de Entrada del Microservicio PetShop CQRS (Multi-Stage CI/CD Ready)
+// Punto de Entrada del Microservicio PetShop CQRS v1.2.0 (Multi-Stage CI/CD + Media FsCap + MCP + Prometheus v3)
 // - Parametrización por entorno (`dev` / `staging` / `prod`) vía `ConfigCap` (`pet_shop/config/`).
 // - Secretos estrictamente aislados en `EnvCap` (`PG_PASS`, `API_SECRET`) con validación fail-closed en staging/prod.
+// - Fotografías binarias confinadas en `FsCap` (`PHOTOS_DIR`, default `/app/data/photos`) y precargadas en `dev`.
 
 import "handlers.nk"
+
+fn seed_one_pet(
+    repo_cmd: RepoPostgresOutbox,
+    fs_seed: FsCap,
+    fs_photos: FsCap,
+    id: String,
+    name: String,
+    category: String,
+    breed: String,
+    age_months: Int,
+    price_cents: Int,
+    status: String,
+    description: String,
+    seed_file: String
+) {
+    let mut photo_url = ""
+    let mut photo_mime = ""
+    let mut photo_bytes = 0
+
+    if fs_exists(fs_seed, seed_file) {
+        match fs_read_base64_try(fs_seed, seed_file) {
+            Result::Ok(b64) => {
+                match base64_image_mime(b64) {
+                    Option::Some(mime) => {
+                        let ext = ext_for_mime(mime)
+                        if ext.length > 0 {
+                            let dest = id + "." + ext
+                            match fs_write_base64_try(fs_photos, dest, b64) {
+                                Result::Ok(n) => {
+                                    photo_url = "/pets/" + id + "/photo"
+                                    photo_mime = mime
+                                    photo_bytes = n
+                                },
+                                Result::Err(_) => {}
+                            }
+                        }
+                    },
+                    Option::None => {}
+                }
+            },
+            Result::Err(_) => {}
+        }
+    }
+
+    let pet = Mascota {
+        id: id,
+        name: name,
+        category: category,
+        breed: breed,
+        age_months: age_months,
+        price_cents: price_cents,
+        status: status,
+        description: description,
+        photo_url: photo_url,
+        photo_mime: photo_mime,
+        photo_bytes: photo_bytes
+    }
+    match json_parse(json_encode(pet)) {
+        JsonParseResult::JsonOk(doc) => {
+            let _ = repo_cmd.registrar_mascota(id, doc)
+        },
+        JsonParseResult::JsonInvalid(_) => {}
+    }
+}
+
+fn seed_demo_pets_if_empty(
+    repo_cmd: RepoPostgresOutbox,
+    mongo: MongoCap,
+    fs_photos: FsCap,
+    stage: String,
+    batch_size: Int
+) -> Int {
+    if stage != "dev" {
+        return 0
+    }
+    let existing = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets", []))
+    if existing > 0 {
+        return 0
+    }
+    let fs_seed = fs_readonly(fs_sandbox("pet_shop/seed_photos"))
+    seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-luna", "Luna", "cat", "British Shorthair", 14, 9500, "available", "Calm, affectionate indoor cat who loves sunny windowsills.", "luna.jpg")
+    seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-max", "Max", "dog", "Golden Retriever", 18, 14500, "available", "Friendly, vaccinated retriever puppy trained on basic commands.", "max.jpg")
+    seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-kiwi", "Kiwi", "bird", "Green-Cheek Conure", 10, 6800, "available", "Playful hand-raised parrot with a gentle temperament.", "kiwi.webp")
+    seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-coco", "Coco", "rabbit", "Holland Lop", 8, 5200, "reserved", "Curious dwarf lop bunny accustomed to gentle handling.", "coco.webp")
+    seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-bella", "Bella", "dog", "Border Collie", 24, 16000, "available", "Energetic, intelligent herding dog ready for active families.", "bella.jpg")
+    seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-mochi", "Mochi", "cat", "Scottish Fold", 12, 11000, "available", "Sweet-natured fold-ear kitten with plush cream coat.", "mochi.png")
+    return procesar_outbox_batch_sized(repo_cmd.pg, mongo, batch_size)
+}
 
 fn main() -> String {
     let env = env_sandbox([
         "NOKYMA_STAGE",
         "NOKYMA_CONFIG_DIR",
+        "PHOTOS_DIR",
         "PG_USER",
         "PG_DB",
         "PG_PASS",
@@ -26,7 +116,9 @@ fn main() -> String {
     // Fail-closed por defecto: si no se especifica NOKYMA_STAGE, asume `prod` (exige secretos reales)
     let stage = env_get_or(env, "NOKYMA_STAGE", "prod")
     let cfg_dir = env_get_or(env, "NOKYMA_CONFIG_DIR", "pet_shop/config")
+    let photos_dir = env_get_or(env, "PHOTOS_DIR", "pet_shop/data/photos")
     let fs_cfg = fs_readonly(fs_sandbox(cfg_dir))
+    let fs_photos = fs_sandbox(photos_dir)
     let cfg = config_load(fs_cfg, env, stage)
 
     let pg_ep = config_str(cfg, "postgres.endpoint")
@@ -60,19 +152,35 @@ fn main() -> String {
     let mongo = mongo_connect(net, mongo_ep, mongo_db)
     let _ = init_pg_schema(pg)
 
-    let recuperados = procesar_outbox_batch_sized(pg, mongo, batch_size)
-
     let repo_cmd = RepoPostgresOutbox { pg: pg }
     let vista_qry = VistaMongoPets { mongo: mongo }
+    let seeded = seed_demo_pets_if_empty(repo_cmd, mongo, fs_photos, stage, batch_size)
+    let recuperados = procesar_outbox_batch_sized(pg, mongo, batch_size)
+    refrescar_gauges_prometheus(repo_cmd, vista_qry)
+
+    let traces_kv = kv_open()
+    let rng = rand_system()
     let clk = clock_system()
     let srv = http_listen(net, bind_addr)
     let addr_real = http_listener_addr(srv)
 
-    print("[PetShop CQRS stage=" + config_stage(cfg) + "] http://" + addr_real + " | PG=" + pg_ep + " | Mongo=" + mongo_ep + " | Batch=" + to_string(batch_size) + " | Recuperados=" + to_string(recuperados))
+    print("[PetShop CQRS v1.2.0 stage=" + config_stage(cfg) + "] http://" + addr_real + " | PG=" + pg_ep + " | Mongo=" + mongo_ep + " | Photos=" + photos_dir + " | Seeded=" + to_string(seeded) + " | Recuperados=" + to_string(recuperados))
 
     let mut activo = true
     while activo {
-        activo = atender_peticion_rest(srv, repo_cmd, vista_qry, secreto, clk, stage, auto_relay, batch_size)
+        activo = atender_peticion_rest(
+            srv,
+            repo_cmd,
+            vista_qry,
+            fs_photos,
+            traces_kv,
+            rng,
+            secreto,
+            clk,
+            stage,
+            auto_relay,
+            batch_size
+        )
     }
 
     return "PETSHOP_SERVER_STOPPED"

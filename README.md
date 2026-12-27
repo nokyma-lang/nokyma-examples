@@ -11,7 +11,7 @@
 
 | Example | Highlights |
 | :--- | :--- |
-| [**`pet_shop/`**](pet_shop/) | Interactive browser Web UI (`http://localhost:8080`) + CQRS REST API with PostgreSQL 16 (`unique PgTx` + auto-ROLLBACK), integer `price_cents`, Transactional Outbox, MongoDB 7 read projections, `POST /auth/login` HS256 JWT RBAC (dev/staging demo accounts disabled in `prod`), `ConfigCap` (`dev`/`staging`/`prod`), exact ISO 4217 `/quote`, and 8-language `Accept-Language` error messages. |
+| [**`pet_shop/`**](pet_shop/) | Modern Nokyma-branded 8-language Web UI (`http://localhost:8080`, light/dark mode) + CQRS REST API with PostgreSQL 16 (`unique PgTx` + auto-ROLLBACK), typed `json_decode[T]`, `FsCap`-confined companion animal photo storage (`POST/GET/DELETE /pets/:id/photo` with JPEG/PNG/WebP magic-byte validation), 6 seeded pets with real photos in `dev`, live `POST /mcp` JSON-RPC 2.0 server (`std/mcp.nk`), Transactional Outbox -> MongoDB 7 CQRS projections, `GET /metrics` (16 Prometheus v3 families), `GET /admin/traces`, and pre-provisioned **Prometheus (`:9090`) + Grafana 11.5 (`:3000`)** 24-panel observability dashboard. |
 | [**`golden_crud/`**](golden_crud/) | Minimal HTTP CRUD + JSON validation using generic `Result[T, E]`, `?`, `Money`, and `std/http_router.nk`. |
 | [**`golden_tx/`**](golden_tx/) | Transactional PostgreSQL ledger loading `migrations/001_init.sql`, generic `Result[String, String]`, `?`, and Perceus auto-ROLLBACK. |
 | [**`golden_validation/`**](golden_validation/) | Declarative inline validation with `std/validation.nk`, pipelines, and custom ADTs. |
@@ -23,8 +23,8 @@
 ## Quick Start
 
 ```bash
-# 1. Configure secrets and launch PetShop Web UI (http://localhost:8080) + CQRS API + PostgreSQL 16 + MongoDB 7
-cp .env.example .env   # Edit PG_PASS, MONGO_PASS, and API_SECRET (>=16 chars)
+# 1. Launch PetShop Web UI (:8080) + CQRS API + PostgreSQL 16 + MongoDB 7 + Prometheus (:9090) + Grafana (:3000)
+cp .env.example .env   # Dev defaults work out of the box; set NOKYMA_STAGE=prod + strong secrets for production
 docker compose up -d --build
 
 # 2. Or run directly with a local `nokymac` binary
