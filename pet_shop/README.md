@@ -1,6 +1,6 @@
 # PetShop Full-Stack CRUD — PostgreSQL 16 + Transactional Outbox + MongoDB 7 CQRS + Web UI
 
-Caso real de referencia empresarial escrito 100% en **Nokyma (`.nk`)** (fijado a **`nokymac v1.2.0`**), demostrando cómo interactúan en un entorno contenedorizado (`Docker Compose`) los pilares del lenguaje junto con autenticación JWT HS256, RBAC (`USER` vs `ADMIN`) y una **Web UI interactiva en `http://localhost:8080`**:
+Caso real de referencia empresarial escrito 100% en **Nokyma (`.nk`)** (fijado a **`nokymac v1.3.0`**), demostrando cómo interactúan en un entorno contenedorizado (`Docker Compose`) los pilares del lenguaje junto con autenticación JWT HS256, RBAC (`USER` vs `ADMIN`) y una **Web UI interactiva en `http://localhost:8080`**:
 
 - **Autenticación JWT HS256 + RBAC (`POST /auth/login` + `std/auth`):** emite tokens HS256 firmados en `dev`/`staging` para dos perfiles demo (`USER` buscador de mascotas y `ADMIN,WRITER` gestor del espacio; **deshabilitados en `prod`** con `403 demo_login_disabled_in_prod`), con errores `401`/`403` localizados en 8 idiomas vía `Accept-Language` (fallback a `en.json`).
 - **Web UI Interactiva (`http://localhost:8080`):** servida mediante `petshop-web` (`nginx:1.27-alpine` + proxy inverso hacia `petshop-api:8080`) con buscador en vivo sobre MongoDB CQRS, calculadora multi-divisa ISO 4217, selector de rol en 1 clic (`Anonymous` / `USER` / `ADMIN`), panel `/admin/stats` y prueba en vivo de `403 Forbidden`.
