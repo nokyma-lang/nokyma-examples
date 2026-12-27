@@ -591,7 +591,7 @@
             <div class="pet-media">
               ${
                 hasPhoto
-                  ? `<img class="pet-photo" src="${escHtml(imgSrc)}" alt="${escHtml(pet.name)}" loading="lazy" data-fallback-cat="${escHtml(pet.category)}" />`
+                  ? `<img class="pet-photo" src="${escHtml(imgSrc)}" alt="${escHtml(pet.name)}" decoding="async" data-fallback-cat="${escHtml(pet.category)}" />`
                   : `<div class="pet-svg-fallback">${speciesSvgMarkup(pet.category)}</div>`
               }
               <div class="pet-media-badges-top">
@@ -632,9 +632,25 @@
       })
       .join("");
 
-    // Bind image onerror -> crisp inline SVG species fallback
+    // Bind image onerror -> retry once via fetch+blob (helps inside proxied iframes), then SVG fallback
     grid.querySelectorAll("img.pet-photo").forEach((img) => {
-      img.addEventListener("error", () => {
+      let retriedBlob = false;
+      img.addEventListener("error", async () => {
+        if (!retriedBlob) {
+          retriedBlob = true;
+          try {
+            const resp = await fetch(img.getAttribute("src"), { credentials: "same-origin" });
+            if (resp.ok) {
+              const blob = await resp.blob();
+              if (blob.size > 0) {
+                img.src = URL.createObjectURL(blob);
+                return;
+              }
+            }
+          } catch (_) {
+            // Fall through to SVG placeholder
+          }
+        }
         const cat = img.getAttribute("data-fallback-cat") || "other";
         const fallback = document.createElement("div");
         fallback.className = "pet-svg-fallback";
