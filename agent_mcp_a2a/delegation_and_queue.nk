@@ -12,32 +12,32 @@ fn main() -> Int {
     let clk = clock_fixed(1700000000000)
     let rng = rand_seeded(2026)
 
-    // 1. Asymmetric Ed25519 A2A Envelope
-    let priv_hex = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
-    let pub_hex = ed25519_public_key(priv_hex)
+    // 1. Asymmetric Ed25519 A2A Envelope with opaque SignCap (seed never passed in plaintext)
+    let signer = sign_cap_from_seed("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20")
+    let pub_hex = sign_cap_public_key(signer)
     let trusted = map_new() |> map_set("planner-agent", pub_hex)
     let tp = w3c_traceparent_new(rng)
     assert(w3c_traceparent_valid(tp), "valid W3C traceparent")
 
-    let env = a2a_seal(clk, rng, "planner-agent", "executor-agent", 60000, tp, "order.quote", "{\"sku\":\"collar-m\",\"cents\":1950}", priv_hex)
+    let env = a2a_seal(clk, rng, signer, "planner-agent", "executor-agent", 60000, tp, "msg-root", 1, "order.quote", "sha256-order-quote-v1", "{\"sku\":\"collar-m\",\"cents\":1950}")
     let wire = json_encode(env)
     let seen0: Map[String, Int] = map_new()
     match a2a_verify(clk, wire, "executor-agent", trusted, seen0) {
         Result::Ok(v) => {
-            print("A2A envelope verified from " + v.envelope.iss + " trace=" + v.envelope.trace_id)
+            print("A2A envelope verified from " + v.envelope.iss + " seq=" + to_string(v.envelope.seq) + " trace=" + v.envelope.trace_id)
         },
         Result::Err(e) => {
             assert(false, "unexpected A2A error: " + e)
         }
     }
 
-    // 2. Macaroon Capability Delegation (monotonically attenuated)
+    // 2. Fail-Closed Macaroon Capability Delegation using closed ADT Caveats
     let root_key = "nokyma-agent-root-secret-32bytes"
     let tok = a2a_mint_macaroon(root_key, "cap-01", "https://petshop.internal")
-        |> a2a_attenuate("host", "petshop.internal")
-        |> a2a_attenuate("method", "POST")
-        |> a2a_attenuate("path_prefix", "/mcp")
-        |> a2a_attenuate("exp_ms", "1700000060000")
+        |> a2a_attenuate_caveat(Caveat::Host("petshop.internal"))
+        |> a2a_attenuate_caveat(Caveat::Method("POST"))
+        |> a2a_attenuate_caveat(Caveat::PathPrefix("/mcp"))
+        |> a2a_attenuate_caveat(Caveat::ExpiresAt(1700000060000))
 
     let allowed = match a2a_verify_macaroon(root_key, tok, "petshop.internal", "POST", "/mcp", "NetCap", 1700000010000) {
         Result::Ok(ok) => ok,
