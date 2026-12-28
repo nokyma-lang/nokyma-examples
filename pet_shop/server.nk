@@ -95,6 +95,7 @@ fn seed_demo_pets_if_empty(
 
 fn main() -> String {
     let env = env_sandbox([
+        "PORT",
         "NOKYMA_STAGE",
         "NOKYMA_CONFIG_DIR",
         "PHOTOS_DIR",
@@ -126,7 +127,8 @@ fn main() -> String {
     let pg_db = config_str(cfg, "postgres.database")
     let mongo_ep = config_str(cfg, "mongodb.endpoint")
     let mongo_db = config_str(cfg, "mongodb.database")
-    let bind_addr = config_str(cfg, "http.bind_addr")
+    let port_env = env_get_or(env, "PORT", "")
+    let bind_addr = if port_env.length > 0 { "0.0.0.0:" + port_env } else { config_str(cfg, "http.bind_addr") }
     let auto_relay = config_bool(cfg, "outbox.auto_relay")
     let batch_size = config_int(cfg, "outbox.batch_size")
 
