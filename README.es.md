@@ -4,7 +4,7 @@
 
 # Ejemplos Oficiales de Nokyma (`nokyma-examples`)
 
-Aplicaciones escaparate escritas en **Nokyma (`.nk`)** que consumen binarios fijados de `nokymac` (`v1.4.0`, verificados con SHA-256) desde [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma/releases) exactamente igual que un equipo externo.
+Aplicaciones escaparate escritas en **Nokyma (`.nk`)** que consumen binarios fijados de `nokymac` (`v1.6.0`, verificados con SHA-256) desde [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma/releases) exactamente igual que un equipo externo.
 
 ## Aplicaciones Incluidas
 

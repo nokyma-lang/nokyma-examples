@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 env:
-  NOKYMA_VERSION: "v1.4.0"
+  NOKYMA_VERSION: "v1.6.0"
 
 jobs:
   verify-examples:
@@ -123,6 +123,18 @@ jobs:
             nokymac check "$f"
             nokymac run "$f"
           done
+
+      - name: Verify Polyglot MCP + A2A HTTP Showcase (Python 3 + Node/TS)
+        run: |
+          nokymac check mcp_a2a_polyglot/agent.nk
+          nokymac test mcp_a2a_polyglot/agent.nk
+          nokymac run mcp_a2a_polyglot/agent.nk
+          nokymac mcp-serve mcp_a2a_polyglot/agent.nk --http 127.0.0.1:18085 --name polyglot-agent --version 1.6.0 &
+          SRV_PID=$!
+          trap "kill $SRV_PID 2>/dev/null || true" EXIT
+          sleep 1
+          python3 mcp_a2a_polyglot/python_client.py http://127.0.0.1:18085
+          node mcp_a2a_polyglot/ts_client.mjs http://127.0.0.1:18085
 
       - name: Resolve architecture-specific nokymac release checksum
         id: nokymac
