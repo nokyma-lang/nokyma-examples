@@ -1,6 +1,6 @@
-/// Polyglot MCP + A2A HTTP Agent Showcase (Nokyma v1.6.0 Edition 2027)
+/// Polyglot MCP + A2A HTTP Agent Showcase (Nokyma v2.0.0 Edition 2027)
 /// Run as live HTTP MCP + A2A server:
-///   nokymac mcp-serve mcp_a2a_polyglot/agent.nk --http 127.0.0.1:8085 --name polyglot-agent --version 1.6.0
+///   nokymac mcp-serve mcp_a2a_polyglot/agent.nk --http 127.0.0.1:8085 --name polyglot-agent --version 2.0.0
 
 newtype OrderCode = String
 

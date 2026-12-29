@@ -5,7 +5,7 @@
 # Nokyma Official Examples (`nokyma-examples` — Technical Preview)
 
 > [!WARNING]
-> **Status: Technical Preview (Pre-Audit).** These showcase applications consume pinned `nokymac` binaries (`v1.6.0`, SHA-256 verified) from [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma/releases). In `staging` and `prod`, `pet_shop/server.nk` enforces **fail-closed secret validation** (rejecting empty, default, and `.env.example` placeholder credentials) and disables demo login accounts in `prod`.
+> **Status: Technical Preview (Pre-Audit).** These showcase applications consume pinned `nokymac` binaries (`v2.0.0`, SHA-256 verified) from [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma/releases). In `staging` and `prod`, `pet_shop/server.nk` enforces **fail-closed secret validation** (rejecting empty, default, and `.env.example` placeholder credentials) and disables demo login accounts in `prod`.
 
 ## Included Showcases
 

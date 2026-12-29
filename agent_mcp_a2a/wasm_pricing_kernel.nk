@@ -1,8 +1,23 @@
-/// Pure deterministic integer-cent pricing kernel targeting WebAssembly 1.0 (`nokymac build --target wasm`).
-/// Zero ambient capabilities, deterministic `__nokyma_steps` fuel metering.
+/// Pure deterministic pricing kernel targeting WebAssembly 1.0 MVP (`nokymac build --target wasm`, `v2.0.0`).
+/// Zero ambient capabilities, deterministic `__nokyma_steps` fuel metering,
+/// and linear memory (`__nokyma_heap_ptr`) for `String`, `List`, and `struct`.
+
+struct LineItem {
+    sku: String,
+    unit_cents: Int,
+    qty: Int,
+}
 
 fn quote_price_cents(base_cents: Int, tax_bps: Int) -> Int {
     return base_cents + (base_cents * tax_bps) / 10000
+}
+
+fn line_total_cents(item: LineItem, tax_bps: Int) -> Int {
+    return quote_price_cents(item.unit_cents, tax_bps) * item.qty
+}
+
+fn build_receipt_tag(sku: String) -> String {
+    return "RECEIPT:" + sku
 }
 
 fn batch_total_cents(units: Int, unit_cents: Int, tax_bps: Int) -> Int {
@@ -16,7 +31,25 @@ fn batch_total_cents(units: Int, unit_cents: Int, tax_bps: Int) -> Int {
 }
 
 fn main() -> Int {
-    let total = batch_total_cents(5, 2000, 2100)
-    assert(total == 12100, "5 x 20.00 EUR + 21% VAT = 12100 cents")
-    return total
+    // Struct + String in WASM linear memory
+    let item = LineItem { sku: "PET-FOOD-XL", unit_cents: 2000, qty: 5 }
+    let tag = build_receipt_tag(item.sku)
+    assert(tag == "RECEIPT:PET-FOOD-XL", "receipt tag concatenation")
+    assert(tag.length == 19, "receipt tag length")
+
+    // Dynamic List with bounds-checked indexing & 2x growth
+    let mut extras = [100, 200]
+    extras.push(300)
+    assert(extras.length == 3, "extras length after push")
+    let mut extra_sum = 0
+    let mut i = 0
+    while i < extras.length {
+        extra_sum = extra_sum + extras[i]
+        i = i + 1
+    }
+
+    let base_total = line_total_cents(item, 2100)
+    assert(base_total == 12100, "line_total_cents == 12100")
+    assert(batch_total_cents(5, 2000, 2100) == 12100, "batch_total_cents == 12100")
+    return base_total + extra_sum
 }
