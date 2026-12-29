@@ -1,4 +1,4 @@
--- PetShop CQRS Canonical PostgreSQL 16 Schema (v1.2.0 — includes photo metadata & pet profile)
+-- PetShop CQRS Canonical PostgreSQL 16 Schema (v2.x — includes photo metadata & pet profile)
 CREATE TABLE IF NOT EXISTS pets (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

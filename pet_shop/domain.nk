@@ -19,7 +19,7 @@ struct Mascota {
     photo_bytes: Int
 }
 
-/// DTO tipado decodificado con `json_decode[PetInput](body)` y refinamientos no-abortantes (`v1.2.0`).
+/// DTO tipado decodificado con `json_decode[PetInput](body)` y refinamientos no-abortantes (`v2.x`).
 struct PetInput {
     id: Option[String],
     name: NombreMascota,

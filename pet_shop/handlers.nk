@@ -251,7 +251,7 @@ fn petshop_mcp_tools() -> List[McpTool] {
     ]
 }
 
-/// Enrutador HTTP/1.1 REST + MCP + Media + Prometheus v3 de PetShop CQRS (`v1.2.0`).
+/// Enrutador HTTP/1.1 REST + MCP + Media + Prometheus v3 de PetShop CQRS (`v2.x`).
 fn atender_peticion_rest(
     srv: HttpListener,
     repo_cmd: RepoPostgresOutbox,
@@ -668,16 +668,13 @@ fn atender_peticion_rest(
                             return true
                         }
                         let ext = ext_for_mime(mime)
-                        let filename = pet_id + "." + ext
+                        let filename = "{pet_id}.{ext}"
                         // Remove any stale photo with a different extension
-                        let exts = ["jpg", "png", "webp"]
-                        let mut ei = 0
-                        while ei < exts.length {
-                            let old_f = pet_id + "." + exts[ei]
+                        for candidate_ext in ["jpg", "png", "webp"] {
+                            let old_f = "{pet_id}.{candidate_ext}"
                             if (old_f != filename) and fs_exists(fs_photos, old_f) {
                                 let _ = fs_delete(fs_photos, old_f)
                             }
-                            ei = ei + 1
                         }
                         let written = match fs_write_base64_try(fs_photos, filename, b64) {
                             Result::Ok(n) => n,
@@ -693,7 +690,7 @@ fn atender_peticion_rest(
                             Result::Ok(h) => h,
                             Result::Err(_) => ""
                         }
-                        let photo_url = "/pets/" + pet_id + "/photo"
+                        let photo_url = "/pets/{pet_id}/photo"
                         let upd_res = actualizar_foto_en_pg(repo_cmd.pg, pet_id, photo_url, mime, written)
                         match upd_res {
                             CmdResult::CmdOk(_c, _m) => {
@@ -737,14 +734,11 @@ fn atender_peticion_rest(
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                     return true
                 }
-                let exts = ["jpg", "png", "webp"]
-                let mut ei = 0
-                while ei < exts.length {
-                    let fname = pet_id + "." + exts[ei]
+                for candidate_ext in ["jpg", "png", "webp"] {
+                    let fname = "{pet_id}.{candidate_ext}"
                     if fs_exists(fs_photos, fname) {
                         let _ = fs_delete(fs_photos, fname)
                     }
-                    ei = ei + 1
                 }
                 let upd_res = actualizar_foto_en_pg(repo_cmd.pg, pet_id, "", "", 0)
                 let st = responder_cmd(reply, upd_res, repo_cmd.pg, vista_qry.mongo, auto_relay, batch_size, lang)
@@ -844,14 +838,11 @@ fn atender_peticion_rest(
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                     return true
                 }
-                let exts = ["jpg", "png", "webp"]
-                let mut ei = 0
-                while ei < exts.length {
-                    let fname = pet_id + "." + exts[ei]
+                for candidate_ext in ["jpg", "png", "webp"] {
+                    let fname = "{pet_id}.{candidate_ext}"
                     if fs_exists(fs_photos, fname) {
                         let _ = fs_delete(fs_photos, fname)
                     }
-                    ei = ei + 1
                 }
                 let cmd_res = repo_cmd.eliminar_mascota(pet_id)
                 let st = responder_cmd(reply, cmd_res, repo_cmd.pg, vista_qry.mongo, auto_relay, batch_size, lang)
