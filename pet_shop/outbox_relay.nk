@@ -40,9 +40,8 @@ fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, batch_size: Int) -> I
     // Fase 2 y 3: Proyección MongoDB fuera de locks PG + ACK/DLQ corto por evento
     let total = jdoc_len(filas_doc)
     let mut failed_aggs: Map[String, String] = map_new()
-    let mut idx = 0
     let mut publicados = 0
-    while idx < total {
+    for idx in 0..total {
         let evento = jdoc_at(filas_doc, idx)
         let ev_id = jdoc_int(evento, "id")
         let ev_tipo = jdoc_str(evento, "event_type")
@@ -55,7 +54,6 @@ fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, batch_size: Int) -> I
             let mut revert_tx = pg_begin(pg)
             revert_tx = pg_tx_exec(revert_tx, "UPDATE outbox_events SET status = 'PENDING' WHERE id = CAST($1 AS INTEGER)", [to_string(ev_id)])
             let _ = pg_commit(revert_tx)
-            idx = idx + 1
         } else {
             let proyectado = if ev_tipo == "PET_UPSERTED" {
                 mongo_upsert_doc(mongo, "pets_view", agg_id, payload)
@@ -93,7 +91,6 @@ fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, batch_size: Int) -> I
                 }
                 let _ = pg_commit(ack_tx)
             }
-            idx = idx + 1
         }
     }
 

@@ -2,3 +2,4 @@
 *.swp
 /tmp
 .env
+__pycache__/

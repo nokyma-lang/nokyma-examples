@@ -44,7 +44,7 @@ fn paginate_short_names(names: List[String], max_len: Int, page: Int, page_size:
     return Page { items: filtered, total: filtered.length, page: page, page_size: page_size }
 }
 
-test "PetShop v1.2.0 enterprise JWT + RBAC + RequestContext + i18n Validation + Page[T]" {
+test "PetShop v2.x enterprise JWT + RBAC + RequestContext + i18n Validation + Page[T]" {
     let clock = clock_fixed(1700000000)
     let secret = "petshop-v1-2-0-enterprise-secret"
     let admin_jwt = jwt_sign_hs256(secret, "admin-1", "admin,vet", "pets:write", 300, clock)

@@ -1,4 +1,4 @@
-// Punto de Entrada del Microservicio PetShop CQRS v1.2.0 (Multi-Stage CI/CD + Media FsCap + MCP + Prometheus v3)
+// Punto de Entrada del Microservicio PetShop CQRS v2.x (Edition 2027 + Multi-Stage CI/CD + Media FsCap + MCP + Prometheus v3)
 // - Parametrización por entorno (`dev` / `staging` / `prod`) vía `ConfigCap` (`pet_shop/config/`).
 // - Secretos estrictamente aislados en `EnvCap` (`PG_PASS`, `API_SECRET`) con validación fail-closed en staging/prod.
 // - Fotografías binarias confinadas en `FsCap` (`PHOTOS_DIR`, default `/app/data/photos`) y precargadas en `dev`.
@@ -30,10 +30,10 @@ fn seed_one_pet(
                     Option::Some(mime) => {
                         let ext = ext_for_mime(mime)
                         if ext.length > 0 {
-                            let dest = id + "." + ext
+                            let dest = "{id}.{ext}"
                             match fs_write_base64_try(fs_photos, dest, b64) {
                                 Result::Ok(n) => {
-                                    photo_url = "/pets/" + id + "/photo"
+                                    photo_url = "/pets/{id}/photo"
                                     photo_mime = mime
                                     photo_bytes = n
                                 },
@@ -128,7 +128,7 @@ fn main() -> String {
     let mongo_ep = config_str(cfg, "mongodb.endpoint")
     let mongo_db = config_str(cfg, "mongodb.database")
     let port_env = env_get_or(env, "PORT", "")
-    let bind_addr = if port_env.length > 0 { "0.0.0.0:" + port_env } else { config_str(cfg, "http.bind_addr") }
+    let bind_addr = if port_env.length > 0 { "0.0.0.0:{port_env}" } else { config_str(cfg, "http.bind_addr") }
     let auto_relay = config_bool(cfg, "outbox.auto_relay")
     let batch_size = config_int(cfg, "outbox.batch_size")
 
@@ -139,10 +139,10 @@ fn main() -> String {
     if stage != "dev" {
         assert(raw_pg_pass.length > 0, "FATAL: PG_PASS must be explicitly set in staging/prod")
         assert(raw_pg_pass != "nokyma_secret_pg_password", "FATAL: default example PG_PASS is forbidden in staging/prod")
-        assert(not str_starts_with(raw_pg_pass, "replace-with-"), "FATAL: placeholder PG_PASS from .env.example is forbidden in staging/prod")
+        assert(not raw_pg_pass.starts_with("replace-with-"), "FATAL: placeholder PG_PASS from .env.example is forbidden in staging/prod")
         assert(raw_secret.length >= 16, "FATAL: API_SECRET must be at least 16 chars in staging/prod")
         assert(raw_secret != "nokyma-petshop-hmac-secret-2026", "FATAL: default example API_SECRET is forbidden in staging/prod")
-        assert(not str_starts_with(raw_secret, "replace-with-"), "FATAL: placeholder API_SECRET from .env.example is forbidden in staging/prod")
+        assert(not raw_secret.starts_with("replace-with-"), "FATAL: placeholder API_SECRET from .env.example is forbidden in staging/prod")
     }
 
     let pg_pass = if raw_pg_pass.length > 0 { raw_pg_pass } else { "nokyma_secret_pg_password" }
@@ -166,7 +166,8 @@ fn main() -> String {
     let srv = http_listen(net, bind_addr)
     let addr_real = http_listener_addr(srv)
 
-    print("[PetShop CQRS v1.2.0 stage=" + config_stage(cfg) + "] http://" + addr_real + " | PG=" + pg_ep + " | Mongo=" + mongo_ep + " | Photos=" + photos_dir + " | Seeded=" + to_string(seeded) + " | Recuperados=" + to_string(recuperados))
+    let stage_name = config_stage(cfg)
+    print("[PetShop CQRS v2.x stage={stage_name}] http://{addr_real} | PG={pg_ep} | Mongo={mongo_ep} | Photos={photos_dir} | Seeded={seeded} | Recuperados={recuperados}")
 
     let mut activo = true
     while activo {
