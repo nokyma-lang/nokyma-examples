@@ -27,15 +27,15 @@ gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregi
 
 gcloud builds submit \
   --config - \
-  --tag "gcr.io/${PROJECT_ID}/nokyma-petshop:v2.0.0" . <<'EOF'
+  --tag "gcr.io/${PROJECT_ID}/nokyma-petshop:v2.4.0" . <<'EOF'
 steps:
   - name: 'gcr.io/cloud-builders/docker'
-    args: ['build', '-f', 'pet_shop/Dockerfile.cloudrun', '-t', 'gcr.io/$PROJECT_ID/nokyma-petshop:v2.0.0', '.']
-images: ['gcr.io/$PROJECT_ID/nokyma-petshop:v2.0.0']
+    args: ['build', '-f', 'pet_shop/Dockerfile.cloudrun', '-t', 'gcr.io/$PROJECT_ID/nokyma-petshop:v2.4.0', '.']
+images: ['gcr.io/$PROJECT_ID/nokyma-petshop:v2.4.0']
 EOF
 
 gcloud run deploy nokyma-petshop \
-  --image "gcr.io/${PROJECT_ID}/nokyma-petshop:v2.0.0" \
+  --image "gcr.io/${PROJECT_ID}/nokyma-petshop:v2.4.0" \
   --region "$REGION" \
   --platform managed \
   --allow-unauthenticated \
