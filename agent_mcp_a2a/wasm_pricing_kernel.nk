@@ -1,6 +1,7 @@
-/// Pure deterministic pricing kernel targeting WebAssembly 1.0 MVP (`nokymac build --target wasm`, `v2.0.0`).
+/// Pure deterministic pricing kernel targeting Production WebAssembly (`nokymac build --target wasm`, `v2.4.0`).
 /// Zero ambient capabilities, deterministic `__nokyma_steps` fuel metering,
-/// and linear memory (`__nokyma_heap_ptr`) for `String`, `List`, and `struct`.
+/// linear memory (`__nokyma_heap_ptr`) for `String`, `List`, `struct`, `Float` (`f64`),
+/// and tagged ADTs (`PricingTier`) + exhaustive `match`.
 
 struct LineItem {
     sku: String,
@@ -8,8 +9,17 @@ struct LineItem {
     qty: Int,
 }
 
+type PricingTier = Standard(Float) | Enterprise(Float)
+
 fn quote_price_cents(base_cents: Int, tax_bps: Int) -> Int {
     return base_cents + (base_cents * tax_bps) / 10000
+}
+
+fn apply_tier_multiplier(cents: Int, tier: PricingTier) -> Int {
+    return match tier {
+        PricingTier::Standard(mult) => to_int(to_float(cents) * mult),
+        PricingTier::Enterprise(mult) => to_int(to_float(cents) * mult)
+    }
 }
 
 fn line_total_cents(item: LineItem, tax_bps: Int) -> Int {
@@ -21,11 +31,9 @@ fn build_receipt_tag(sku: String) -> String {
 }
 
 fn batch_total_cents(units: Int, unit_cents: Int, tax_bps: Int) -> Int {
-    let mut i = 0
     let mut acc = 0
-    while i < units {
+    for _i in 0..units {
         acc = acc + quote_price_cents(unit_cents, tax_bps)
-        i = i + 1
     }
     return acc
 }
@@ -34,22 +42,23 @@ fn main() -> Int {
     // Struct + String in WASM linear memory
     let item = LineItem { sku: "PET-FOOD-XL", unit_cents: 2000, qty: 5 }
     let tag = build_receipt_tag(item.sku)
-    assert(tag == "RECEIPT:PET-FOOD-XL", "receipt tag concatenation")
-    assert(tag.length == 19, "receipt tag length")
+    assert(tag == "RECEIPT:PET-FOOD-XL")
+    assert(tag.length == 19)
 
     // Dynamic List with bounds-checked indexing & 2x growth
     let mut extras = [100, 200]
     extras.push(300)
-    assert(extras.length == 3, "extras length after push")
+    assert(extras.length == 3)
     let mut extra_sum = 0
-    let mut i = 0
-    while i < extras.length {
+    for i in 0..extras.length {
         extra_sum = extra_sum + extras[i]
-        i = i + 1
     }
 
+    // Float + ADT + exhaustive match in WASM
     let base_total = line_total_cents(item, 2100)
-    assert(base_total == 12100, "line_total_cents == 12100")
-    assert(batch_total_cents(5, 2000, 2100) == 12100, "batch_total_cents == 12100")
+    assert(base_total == 12100)
+    assert(batch_total_cents(5, 2000, 2100) == 12100)
+    let discounted = apply_tier_multiplier(base_total, PricingTier::Enterprise(0.9))
+    assert(discounted == 10890)
     return base_total + extra_sum
 }
