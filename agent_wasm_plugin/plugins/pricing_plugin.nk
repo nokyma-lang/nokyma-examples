@@ -1,0 +1,15 @@
+/// Zero-trust agent plugin: computes a normalized pricing quote using ONLY
+/// deterministic WASM host bridge calls (`host_log`, `host_call`) and zero OS capabilities.
+fn plugin_run() -> String {
+    host_log("pricing_plugin: starting")
+    let sku = host_call("upper", "nokyma-enterprise")
+    host_log("pricing_plugin: normalized sku = " + sku)
+    let quote = host_call("rate_eur", sku)
+    host_log("pricing_plugin: quote = " + quote)
+    return quote
+}
+
+fn main() -> Int {
+    let out = plugin_run()
+    return out.length
+}
