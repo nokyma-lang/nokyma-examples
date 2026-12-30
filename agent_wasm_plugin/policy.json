@@ -1,0 +1,12 @@
+{
+  "version": "nokyma.wasm_policy.v1",
+  "default_action": "deny",
+  "allow_log": true,
+  "max_total_host_calls": 16,
+  "max_steps": 50000,
+  "max_memory_bytes": 262144,
+  "allowed_ops": [
+    { "op": "upper", "capability": "PureHost", "max_calls": 8, "max_arg_bytes": 256 },
+    { "op": "rate_eur", "capability": "FxRateCap", "max_calls": 4, "max_arg_bytes": 64 }
+  ]
+}
