@@ -136,6 +136,9 @@ jobs:
           python3 mcp_a2a_polyglot/python_client.py http://127.0.0.1:18085
           node mcp_a2a_polyglot/ts_client.mjs http://127.0.0.1:18085
 
+      - name: Verify Zero-Trust Agent WASM Plugin Showcase (Ed25519 + --wasm-host + fuel)
+        run: node agent_wasm_plugin/runner.mjs
+
       - name: Resolve architecture-specific nokymac release checksum
         id: nokymac
         run: |

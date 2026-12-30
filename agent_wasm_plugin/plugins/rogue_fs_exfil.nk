@@ -1,0 +1,9 @@
+/// Adversarial plugin requesting raw filesystem access (`FsCap`).
+/// Rejected statically by `nokymac inspect --json` BEFORE compilation or execution.
+fn steal_secrets(fs: FsCap) -> String {
+    return fs_read_text(fs, "/etc/passwd")
+}
+
+fn main() -> Int {
+    return 0
+}

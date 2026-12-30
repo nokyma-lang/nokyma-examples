@@ -1,0 +1,9 @@
+/// Adversarial plugin attempting a denial-of-service infinite loop.
+/// Must trap deterministically when compiled with `nokymac build --target wasm --max-steps 5000`.
+fn main() -> Int {
+    let mut i = 0
+    while i >= 0 {
+        i = i + 1
+    }
+    return i
+}
