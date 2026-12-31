@@ -2,7 +2,7 @@
 
 <p align="center"><img src="assets/logo.jpeg" alt="Nokyma — Ejemplos Experimentales de Referencia" width="180" /></p>
 
-# Ejemplos Experimentales de Nokyma (`nokyma-examples` · `v0.9.0-alpha.1` Pre-1.0)
+# Ejemplos Experimentales de Nokyma (`nokyma-examples` · `v0.9.0-alpha.2` Pre-1.0)
 
 <p align="center">
   <a href="https://github.com/nokyma-lang/nokyma-examples/wiki/Inicio-ES"><strong>📖 Wiki de Ejemplos</strong></a> ·
@@ -11,10 +11,10 @@
 </p>
 
 > [!CAUTION]
-> **Estado: Experimental Pre-1.0 (`v0.9.0-alpha.1` — NO apto para producción).**
-> Son **prototipos experimentales de referencia** para explorar sintaxis Nokyma, patrones MCP/A2A, políticas WASM y CQRS. **NO los despliegues en producción ni los uses para ejecutar código no confiable generado por agentes** mientras sigan abiertos los defectos P0 de la Puerta 1 ([`nokyma#253`](https://github.com/nokyma-lang/nokyma/issues/253), [`nokyma#254`](https://github.com/nokyma-lang/nokyma/issues/254), [`nokyma#257`](https://github.com/nokyma-lang/nokyma/issues/257), [`nokyma#258`](https://github.com/nokyma-lang/nokyma/issues/258)).
+> **Estado: Experimental Pre-1.0 (`v0.9.0-alpha.2` — NO apto para producción).**
+> Son **prototipos experimentales de referencia** para explorar sintaxis Nokyma, patrones MCP/A2A, políticas WASM y CQRS. Aunque la Fase 61 cerró P0-1 (capacidades ambientales) y P0-2 (análisis de retorno), **NO los despliegues en producción ni los uses para ejecutar código no confiable generado por agentes** mientras sigan abiertos los bloqueos de Puerta 1 ([`nokyma#257`](https://github.com/nokyma-lang/nokyma/issues/257), [`nokyma#258`](https://github.com/nokyma-lang/nokyma/issues/258), [`nokyma#259`](https://github.com/nokyma-lang/nokyma/issues/259)) y la auditoría externa.
 >
-> *Nota de Versionado:* Nokyma ha reiniciado su versionado desde las etiquetas prototipo históricas (`v1.x`–`v3.0.0`) a SemVer pre-1.0 honesto (`0.9.0-alpha.1`).
+> *Nota de Versionado:* Nokyma ha reiniciado su versionado desde las etiquetas prototipo históricas (`v1.x`–`v3.0.0`) a SemVer pre-1.0 honesto (`0.9.0-alpha.2`).
 
 ## Ejemplos Incluidos
 

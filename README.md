@@ -2,7 +2,7 @@
 
 <p align="center"><img src="assets/logo.jpeg" alt="Nokyma — Experimental Reference Examples" width="180" /></p>
 
-# Nokyma Experimental Examples (`nokyma-examples` · `v0.9.0-alpha.1` Pre-1.0)
+# Nokyma Experimental Examples (`nokyma-examples` · `v0.9.0-alpha.2` Pre-1.0)
 
 <p align="center">
   <a href="https://github.com/nokyma-lang/nokyma-examples/wiki"><strong>📖 Examples Wiki</strong></a> ·
@@ -11,10 +11,10 @@
 </p>
 
 > [!CAUTION]
-> **Status: Experimental Pre-1.0 (`v0.9.0-alpha.1` — NOT Production-Ready).**
-> These are **experimental reference prototypes** illustrating Nokyma syntax, MCP/A2A patterns, WASM policies, and CQRS architectures. **Do NOT deploy them to production or use them to execute untrusted agent-generated code** while Gate 1 P0 defects ([`nokyma#253`](https://github.com/nokyma-lang/nokyma/issues/253), [`nokyma#254`](https://github.com/nokyma-lang/nokyma/issues/254), [`nokyma#257`](https://github.com/nokyma-lang/nokyma/issues/257), [`nokyma#258`](https://github.com/nokyma-lang/nokyma/issues/258)) remain open.
+> **Status: Experimental Pre-1.0 (`v0.9.0-alpha.2` — NOT Production-Ready).**
+> These are **experimental reference prototypes** illustrating Nokyma syntax, MCP/A2A patterns, WASM policies, and CQRS architectures. While Phase 61 closed P0-1 (ambient capability minting) and P0-2 (return-path soundness), **do NOT deploy them to production or use them to execute untrusted agent-generated code** while Gate 1 blockers ([`nokyma#257`](https://github.com/nokyma-lang/nokyma/issues/257), [`nokyma#258`](https://github.com/nokyma-lang/nokyma/issues/258), [`nokyma#259`](https://github.com/nokyma-lang/nokyma/issues/259)) and external security audits remain open.
 >
-> *Versioning Note:* Nokyma reset its version from legacy prototype tags (`v1.x`–`v3.0.0`) to honest pre-1.0 SemVer (`0.9.0-alpha.1`). Until the first `v0.9.0-alpha.x` binary release is published, `Dockerfile` may pin the latest published legacy release artifact or build from `nokyma` `main`.
+> *Versioning Note:* Nokyma reset its version from legacy prototype tags (`v1.x`–`v3.0.0`) to honest pre-1.0 SemVer (`0.9.0-alpha.2`). Until the first `v0.9.0-alpha.x` binary release is published, `Dockerfile` may pin the latest published legacy release artifact or build from `nokyma` `main`.
 
 ## Included Experimental Showcases
 
@@ -29,7 +29,7 @@
 | [**`golden_validation/`**](golden_validation/) | Declarative inline validation with `std/validation.nk`, pipelines, and custom ADTs. |
 | [**`golden_workers/`**](golden_workers/) | Structured concurrency (`sync`/`spawn`) with typed `JobMsg` ADT over `Channel[JobMsg]`. |
 | [**`concurrency_pool/`**](concurrency_pool/) | Bounded multi-threaded fan-out/fan-in worker pool (VM & Native AOT pthreads). |
-| [**`signed_packages/`**](signed_packages/) | Ed25519 AST-anchored signatures and `nokyma.policy.json`. *(Default-deny empty `allow_caps` hardening tracked in [`nokyma#253`](https://github.com/nokyma-lang/nokyma/issues/253).)* |
+| [**`signed_packages/`**](signed_packages/) | Ed25519 AST-anchored signatures and `nokyma.policy.json` (fail-closed empty `allow_caps` enforced in `v0.9.0-alpha.2`). |
 | [**`aot_benchmarks/`**](aot_benchmarks/) | Native C11 AOT (`-O3`) numeric and Perceus zero-copy matrix benchmarks. |
 
 ## Quick Start (Local Development Only)
@@ -49,7 +49,7 @@ node agent_wasm_plugin/runner.mjs
 
 ## Related Repositories & Wikis
 
-- [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma) ([Wiki](https://github.com/nokyma-lang/nokyma/wiki)) — Core compiler (`nokymac v0.9.0-alpha.1`), Gate 1–3 Roadmap, and open P0 issues.
+- [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma) ([Wiki](https://github.com/nokyma-lang/nokyma/wiki)) — Core compiler (`nokymac v0.9.0-alpha.2`), Gate 1–3 Roadmap, and open Gate 1 issues.
 - [**`nokyma-lang/nokyma-playground`**](https://github.com/nokyma-lang/nokyma-playground) ([Wiki](https://github.com/nokyma-lang/nokyma-playground/wiki)) — Experimental Web Playground with Linux OS kernel isolation (`THREAT_MODEL.md`).
 
 ## License
