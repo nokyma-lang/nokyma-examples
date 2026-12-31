@@ -1,4 +1,4 @@
-# Wiki de Nokyma Examples — Inicio en Español (`v0.9.0-alpha.3`)
+# Wiki de Nokyma Examples — Inicio en Español (`v0.9.0-rc.1`)
 
 > [!CAUTION]
 > **Estado Experimental Pre-1.0:** Todos los ejemplos de este repositorio son **prototipos de referencia**. No los despliegues en producción ni ejecutes código no confiable hasta cerrar los defectos P0 de la Puerta 1 en [`nokyma-lang/nokyma`](https://github.com/nokyma-lang/nokyma/wiki/Inicio-ES).
