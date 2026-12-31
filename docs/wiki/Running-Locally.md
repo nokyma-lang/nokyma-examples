@@ -1,6 +1,6 @@
 # Running Examples Locally
 
-> As of `v0.9.0-rc.1` (`nokyma#259` closed), `nokymac mcp-serve --http :PORT` binds **`127.0.0.1`** by default and requires explicit `--allow-public-bind` + `--auth-key` for external interfaces. Keep pre-1.0 runs on loopback during development.
+> As of `v0.10.0-alpha.1` (`nokyma#259` closed), `nokymac mcp-serve --http :PORT` binds **`127.0.0.1`** by default and requires explicit `--allow-public-bind` + `--auth-key` for external interfaces. Keep pre-1.0 runs on loopback during development.
 
 ## 1. Local `nokymac` Binary (Recommended)
 
