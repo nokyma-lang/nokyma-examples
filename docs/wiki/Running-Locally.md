@@ -1,6 +1,6 @@
 # Running Examples Locally
 
-> Only run these examples on **local loopback (`127.0.0.1`)** during pre-1.0 development. Do not expose HTTP services publicly while [`nokyma#259`](https://github.com/nokyma-lang/nokyma/issues/259) is open.
+> As of `v0.9.0-alpha.3` (`nokyma#259` closed), `nokymac mcp-serve --http :PORT` binds **`127.0.0.1`** by default and requires explicit `--allow-public-bind` + `--auth-key` for external interfaces. Keep pre-1.0 runs on loopback during development.
 
 ## 1. Local `nokymac` Binary (Recommended)
 

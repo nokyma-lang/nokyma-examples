@@ -1,9 +1,9 @@
-# Nokyma Examples Wiki (`v0.9.0-alpha.2` — Experimental · Pre-1.0)
+# Nokyma Examples Wiki (`v0.9.0-alpha.3` — Experimental · Pre-1.0)
 
 Welcome to the **`nokyma-examples`** Wiki (maintained as Docs-as-Code in [`docs/wiki/`](https://github.com/nokyma-lang/nokyma-examples/tree/main/docs/wiki) and auto-synced on every push to `main`).
 
 > [!CAUTION]
-> **Not Production-Ready:** All examples in this repository are **experimental prototypes** targeting Nokyma `v0.9.0-alpha.2`. Phase 61 closed P0-1 (`#253`) and P0-2 (`#254`), but do **not** deploy them to production or execute untrusted agent-generated code until **Gate 1 (`v0.9.0`)** closes remaining blockers ([`nokyma#257`](https://github.com/nokyma-lang/nokyma/issues/257), [`nokyma#258`](https://github.com/nokyma-lang/nokyma/issues/258), [`nokyma#259`](https://github.com/nokyma-lang/nokyma/issues/259)) and an external security audit is completed.
+> **Not Production-Ready:** All examples in this repository are **experimental prototypes** targeting Nokyma `v0.9.0-alpha.3`. Phases 61–62 closed all reproduced P0 defects (`#253`, `#254`, `#257`, `#258`) and P1-5 (`#259`), leaving **zero open P0s**; do **not** deploy to production until Gate 1 exit (live multi-model benchmark) and Gate 2 independent external security audits are completed.
 
 ---
 

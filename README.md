@@ -2,7 +2,7 @@
 
 <p align="center"><img src="assets/logo.jpeg" alt="Nokyma — Experimental Reference Examples" width="180" /></p>
 
-# Nokyma Experimental Examples (`nokyma-examples` · `v0.9.0-alpha.2` Pre-1.0)
+# Nokyma Experimental Examples (`nokyma-examples` · `v0.9.0-alpha.3` Pre-1.0)
 
 <p align="center">
   <a href="https://github.com/nokyma-lang/nokyma-examples/wiki"><strong>📖 Examples Wiki</strong></a> ·
@@ -11,18 +11,18 @@
 </p>
 
 > [!CAUTION]
-> **Status: Experimental Pre-1.0 (`v0.9.0-alpha.2` — NOT Production-Ready).**
-> These are **experimental reference prototypes** illustrating Nokyma syntax, MCP/A2A patterns, WASM policies, and CQRS architectures. While Phase 61 closed P0-1 (ambient capability minting) and P0-2 (return-path soundness), **do NOT deploy them to production or use them to execute untrusted agent-generated code** while Gate 1 blockers ([`nokyma#257`](https://github.com/nokyma-lang/nokyma/issues/257), [`nokyma#258`](https://github.com/nokyma-lang/nokyma/issues/258), [`nokyma#259`](https://github.com/nokyma-lang/nokyma/issues/259)) and external security audits remain open.
+> **Status: Experimental Pre-1.0 (`v0.9.0-alpha.3` — NOT Production-Ready).**
+> These are **experimental reference prototypes** illustrating Nokyma syntax, MCP `2026-07-28`, A2A `1.0`, WASM policies, and CQRS architectures. Phases 61–62 closed all reproduced **P0** defects (`#253`, `#254`, `#257`, `#258`) and **P1-5** (`#259`), leaving **zero open P0s**; however, **do NOT deploy to production** until Gate 1 exit (live multi-model benchmark) and Gate 2 independent external security audits are completed.
 >
-> *Versioning Note:* Nokyma reset its version from legacy prototype tags (`v1.x`–`v3.0.0`) to honest pre-1.0 SemVer (`0.9.0-alpha.2`). Until the first `v0.9.0-alpha.x` binary release is published, `Dockerfile` may pin the latest published legacy release artifact or build from `nokyma` `main`.
+> *Versioning Note:* Nokyma uses honest pre-1.0 SemVer (`0.9.0-alpha.3`). Until the first `v0.9.0-alpha.x` binary release is published, `Dockerfile` may pin the latest published legacy release artifact or build from `nokyma` `main`.
 
 ## Included Experimental Showcases
 
 | Example | Highlights |
 | :--- | :--- |
 | [**`pet_shop/`**](pet_shop/) | Prototype Web UI (`http://localhost:8080`) + CQRS REST API with PostgreSQL 16 (`unique PgTx`), typed `json_decode[T]`, `FsCap` photo storage, `POST /mcp` JSON-RPC endpoint, Outbox → MongoDB 7 projections, Prometheus (`:9090`) + Grafana (`:3000`). *(Experimental prototype; MongoDB driver is frozen during Gate 1.)* |
-| [**`agent_wasm_plugin/`**](agent_wasm_plugin/) | Prototype WASM agent plugin runner with `nokyma.wasm_policy.v1`, JSONL audit log, and fuel/memory trap verification. *(Hardening in Gate 1–2.)* |
-| [**`agent_mcp_a2a/`**](agent_mcp_a2a/) | Prototype MCP & A2A server + WASM pricing kernel + AST `v3` & `nokymac patch` script (`demo_ast_patch.sh`). *(Upgrading to MCP `2026-07-28` and A2A `1.0` in Gate 1 [`#258`](https://github.com/nokyma-lang/nokyma/issues/258).)* |
+| [**`agent_wasm_plugin/`**](agent_wasm_plugin/) | Prototype WASM agent plugin runner with `nokyma.wasm_policy.v1`, JSONL audit log, and fuel/memory trap verification. *(Hardening in Gate 2.)* |
+| [**`agent_mcp_a2a/`**](agent_mcp_a2a/) | Prototype MCP `2026-07-28` & A2A `1.0` server + WASM pricing kernel + AST `v3` & `nokymac patch` script (`demo_ast_patch.sh`). |
 | [**`mcp_a2a_polyglot/`**](mcp_a2a_polyglot/) | Python & TypeScript A2A + MCP client scripts talking to a local Nokyma server. |
 | [**`golden_crud/`**](golden_crud/) | Minimal HTTP CRUD + JSON validation using `Result[T, E]`, `?`, `Money`, and `std/http_router.nk`. |
 | [**`golden_tx/`**](golden_tx/) | Transactional PostgreSQL ledger loading `migrations/001_init.sql` with Perceus auto-ROLLBACK. |
@@ -49,7 +49,7 @@ node agent_wasm_plugin/runner.mjs
 
 ## Related Repositories & Wikis
 
-- [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma) ([Wiki](https://github.com/nokyma-lang/nokyma/wiki)) — Core compiler (`nokymac v0.9.0-alpha.2`), Gate 1–3 Roadmap, and open Gate 1 issues.
+- [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma) ([Wiki](https://github.com/nokyma-lang/nokyma/wiki)) — Core compiler (`nokymac v0.9.0-alpha.3`), Gate 1–3 Roadmap, and Gate 1 exit tracker.
 - [**`nokyma-lang/nokyma-playground`**](https://github.com/nokyma-lang/nokyma-playground) ([Wiki](https://github.com/nokyma-lang/nokyma-playground/wiki)) — Experimental Web Playground with Linux OS kernel isolation (`THREAT_MODEL.md`).
 
 ## License
