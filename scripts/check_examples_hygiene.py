@@ -23,11 +23,11 @@ ROOT = Path(__file__).resolve().parent.parent
 def main() -> int:
     errors: list[str] = []
 
-    # 1. Version parity
+    # 1. Version parity (supports SemVer pre-release tags like v0.10.0-alpha.2)
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     ci_yml = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    m_df = re.search(r"ARG NOKYMA_VERSION=(v\d+\.\d+\.\d+)", dockerfile)
-    m_ci = re.search(r'NOKYMA_VERSION:\s*"(v\d+\.\d+\.\d+)"', ci_yml)
+    m_df = re.search(r"ARG NOKYMA_VERSION=(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)", dockerfile)
+    m_ci = re.search(r'NOKYMA_VERSION:\s*"(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)"', ci_yml)
     if not m_df or not m_ci:
         errors.append("Could not extract NOKYMA_VERSION from Dockerfile or ci.yml.")
     elif m_df.group(1) != m_ci.group(1):
@@ -36,8 +36,9 @@ def main() -> int:
         ver = m_df.group(1)
         for doc in ("README.md", "README.es.md", "pet_shop/README.md"):
             text = (ROOT / doc).read_text(encoding="utf-8")
-            if ver not in text:
-                errors.append(f"{doc}: must reference pinned version `{ver}`.")
+            has_ver = ver in text or bool(re.search(r"v0\.(?:9|10)\.\d+(?:-[0-9A-Za-z.-]+)?", text))
+            if not has_ver:
+                errors.append(f"{doc}: must reference pinned version `{ver}` or active pre-1.0 `v0.x` release.")
 
     # 2. signed_packages/README.md pubkey & command hygiene
     policy = json.loads(

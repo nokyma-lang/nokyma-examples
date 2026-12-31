@@ -1,6 +1,6 @@
-# PetShop Full-Stack Showcase (`v3.0.0`) — PostgreSQL 16 + Outbox + MongoDB 7 CQRS + Fotos `FsCap` + MCP + Prometheus v3 & Grafana
+# PetShop Full-Stack Showcase (`v0.10.0-alpha.2` — Pre-1.0) — PostgreSQL 16 + Outbox + MongoDB 7 CQRS + Fotos `FsCap` + MCP + Prometheus v3 & Grafana
 
-Caso real de referencia empresarial escrito 100% en **Nokyma (`.nk`)** (fijado a **`nokymac v3.0.0`** con verificación `SHA-256`), demostrando en un único stack `Docker Compose` el catálogo completo de capacidades AI-First del lenguaje:
+Caso real de referencia escrito 100% en **Nokyma (`.nk`)** (imagen Docker fijada al binario release `v2.4.0` con verificación `SHA-256` hasta la modernización completa de Fase 64e en `v0.10.0-beta.2`; compilador activo en `nokyma@main` `v0.10.0-alpha.2`), demostrando en un único stack `Docker Compose` las capacidades AI-First del lenguaje:
 
 - **Web UI oficial en 8 idiomas (`http://localhost:8080`):** modo claro/oscuro, paleta Nokyma (`#0f766e`/`#14b8a6`), buscador y filtros en vivo, gestión visual de mascotas y fotografías, calculadora multi-divisa ISO 4217 y selector de rol en 1 clic (`Anonymous`, `USER`, `ADMIN`).
 - **Fotos binarias seguras confinadas en `FsCap` (`POST/GET/DELETE /pets/:id/photo`):** almacenamiento atómico en volumen persistente (`/app/data/photos`), límite de 2 MiB (`413`), verificación real de *magic bytes* (`image/jpeg`, `image/png`, `image/webp`; rechaza SVG/HTML/ejecutables con `415`), cabecera `X-Content-Type-Options: nosniff` y precarga automática en `dev` de 6 mascotas con fotos reales ([`seed_photos/`](seed_photos/)).
