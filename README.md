@@ -14,13 +14,21 @@
 > **Status: Experimental Pre-1.0 (`v0.10.0-beta.3` — NOT Production-Ready).**
 > These are **experimental reference prototypes** illustrating Nokyma syntax, MCP `2026-07-28`, A2A `1.0`, WASM policies, and CQRS architectures. Phases 61–62 closed all reproduced **P0** defects (`#253`, `#254`, `#257`, `#258`) and **P1-5** (`#259`), leaving **zero open P0s**; however, **do NOT deploy to production** until Gate 1 exit (live multi-model benchmark) and Gate 2 independent external security audits are completed.
 >
-> *Versioning Note:* Nokyma uses honest pre-1.0 SemVer (`0.10.0-beta.3`). Until the first `v0.9.0-alpha.x` binary release is published, `Dockerfile` may pin the latest published legacy release artifact or build from `nokyma` `main`.
+> *Versioning Note:* Nokyma uses honest pre-1.0 SemVer (`v0.10.0-beta.3`). `Dockerfile`, `pet_shop/Dockerfile.cloudrun`, and CI all pin the signed `v0.10.0-beta.3` release archive with verified SHA-256 checksums.
+
+## Progressive Learning Ramp (Start Small, Scale Up)
+
+Instead of duplicating PetShop into multiple variants, follow this three-level ramp (for both humans and LLM coding agents):
+
+1. **Level 1 — Minimal Foundations (`~50–90 LOC`):** [`golden_crud/`](golden_crud/) (HTTP + JSON + `Result`/`?`) → [`golden_tx/`](golden_tx/) (PostgreSQL `unique PgTx` + SQL migrations) → [`golden_validation/`](golden_validation/) & [`golden_workers/`](golden_workers/).
+2. **Level 2 — Agent & Protocol Services:** [`agent_mcp_a2a/`](agent_mcp_a2a/) (MCP `2026-07-28`, A2A `1.0`, AST `v3` & `nokymac patch`) + [`mcp_a2a_polyglot/`](mcp_a2a_polyglot/) (Python/TS clients) + [`agent_wasm_plugin/`](agent_wasm_plugin/).
+3. **Level 3 — Full Reference Architecture:** [`pet_shop/`](pet_shop/) (PostgreSQL 16 versioned migrations, resilient Outbox with leases & DLQ replay, content-addressed photo saga + GC, MongoDB CQRS read view, JWT HS256 RBAC, live `POST /mcp`, and `O(1)` Prometheus `/metrics`).
 
 ## Included Experimental Showcases
 
 | Example | Highlights |
 | :--- | :--- |
-| [**`pet_shop/`**](pet_shop/) | Prototype Web UI (`http://localhost:8080`) + CQRS REST API with PostgreSQL 16 (`unique PgTx`), typed `json_decode[T]`, `FsCap` photo storage, `POST /mcp` JSON-RPC endpoint, Outbox → MongoDB 7 projections, Prometheus (`:9090`) + Grafana (`:3000`). *(Experimental prototype; MongoDB driver is frozen during Gate 1.)* |
+| [**`pet_shop/`**](pet_shop/) | **Level 3 Reference App:** Web UI (`http://localhost:8080`) + CQRS REST API with PostgreSQL 16 (`unique PgTx` + versioned SQL migrations), recoverable `*_try` drivers, Outbox leases & DLQ replay, content-addressed `FsCap` photo saga, live `POST /mcp`, `GET /ready`, and `O(1)` Prometheus (`:9090`) + Grafana (`:3000`). See [`pet_shop/DEPLOY_CLOUD_RUN.md`](pet_shop/DEPLOY_CLOUD_RUN.md). |
 | [**`agent_wasm_plugin/`**](agent_wasm_plugin/) | Prototype WASM agent plugin runner with `nokyma.wasm_policy.v1`, JSONL audit log, and fuel/memory trap verification. *(Hardening in Gate 2.)* |
 | [**`agent_mcp_a2a/`**](agent_mcp_a2a/) | Prototype MCP `2026-07-28` & A2A `1.0` server + WASM pricing kernel + AST `v3` & `nokymac patch` script (`demo_ast_patch.sh`). |
 | [**`mcp_a2a_polyglot/`**](mcp_a2a_polyglot/) | Python & TypeScript A2A + MCP client scripts talking to a local Nokyma server. |

@@ -1,6 +1,6 @@
 # ==============================================================================
-# Nokyma PetShop CQRS — Single-Container Google Cloud Run Image (0 EUR/month)
-# Serves both REST API + static Web UI on $PORT with auto_relay enabled.
+# Nokyma PetShop CQRS — Single-Container Google Cloud Run Image (v0.10.0-beta.3)
+# Serves REST API + MCP + Prometheus /metrics on $PORT with auto_relay enabled.
 # ==============================================================================
 # syntax=docker/dockerfile:1
 FROM debian:bookworm-slim

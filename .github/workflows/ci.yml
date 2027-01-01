@@ -198,3 +198,10 @@ jobs:
             --build-arg NOKYMA_SHA256_ARM64="${{ matrix.arch == 'arm64' && steps.nokymac.outputs.sha256 || '' }}" \
             -t nokyma-examples-ci .
           docker run --rm --platform linux/${{ matrix.arch }} --entrypoint /usr/local/bin/nokymac nokyma-examples-ci version --json
+          docker build \
+            -f pet_shop/Dockerfile.cloudrun \
+            --platform linux/${{ matrix.arch }} \
+            --build-arg NOKYMA_SHA256_AMD64="${{ matrix.arch == 'amd64' && steps.nokymac.outputs.sha256 || '' }}" \
+            --build-arg NOKYMA_SHA256_ARM64="${{ matrix.arch == 'arm64' && steps.nokymac.outputs.sha256 || '' }}" \
+            -t nokyma-petshop-cloudrun-ci .
+          docker run --rm --platform linux/${{ matrix.arch }} --entrypoint /usr/local/bin/nokymac nokyma-petshop-cloudrun-ci version --json
