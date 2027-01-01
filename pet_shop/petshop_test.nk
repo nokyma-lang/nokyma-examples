@@ -48,14 +48,35 @@ test "HTTP route metric normalization and safe MIME extension mapping" {
     assert(ext_for_mime("image/svg+xml") == "", "SVG rejected to prevent XSS")
 }
 
-test "Exact ISO 4217 multi-currency FX conversion without Float drift" {
-    let base_eur = money_from_minor(10000, "EUR")
-    let usd = money_convert(base_eur, tasa_desde_eur("USD"), "USD")
-    let gbp = money_convert(base_eur, tasa_desde_eur("GBP"), "GBP")
-    let jpy = money_convert(base_eur, tasa_desde_eur("JPY"), "JPY")
-    assert(money_minor(usd) == 10800 and money_currency(usd) == "USD", "100.00 EUR -> 108.00 USD exact")
-    assert(money_minor(gbp) == 8500 and money_currency(gbp) == "GBP", "100.00 EUR -> 85.00 GBP exact")
-    assert(money_minor(jpy) == 16250 and money_currency(jpy) == "JPY", "100.00 EUR -> 16250 JPY exact")
+test "Exact ISO 4217 multi-currency FX conversion without Float drift and strict currency rejection" {
+    let q_usd = match cotizar_mascota_try("pet-1", 10000, "USD", "en") {
+        Result::Ok(q) => q,
+        Result::Err(_) => {
+            assert(false, "USD must be supported")
+            PetQuote { id: "", source_amount_minor: 0, source_currency: "", amount_minor: 0, target_currency: "", formatted: "", locale: "" }
+        }
+    }
+    assert(q_usd.source_amount_minor == 10000 and q_usd.source_currency == "EUR", "source EUR minor units preserved")
+    assert(q_usd.amount_minor == 10800 and q_usd.target_currency == "USD", "100.00 EUR -> 108.00 USD exact")
+
+    let q_jpy = match cotizar_mascota_try("pet-1", 10000, "JPY", "en") {
+        Result::Ok(q) => q,
+        Result::Err(_) => {
+            assert(false, "JPY must be supported")
+            PetQuote { id: "", source_amount_minor: 0, source_currency: "", amount_minor: 0, target_currency: "", formatted: "", locale: "" }
+        }
+    }
+    assert(q_jpy.amount_minor == 16250 and q_jpy.target_currency == "JPY", "100.00 EUR -> 16250 JPY exact")
+
+    let bad_zzz = match tasa_desde_eur_try("ZZZ") {
+        Result::Ok(_) => false,
+        Result::Err(_) => true
+    }
+    let bad_empty = match tasa_desde_eur_try("") {
+        Result::Ok(_) => false,
+        Result::Err(_) => true
+    }
+    assert(bad_zzz and bad_empty, "unknown and empty currencies must be rejected explicitly")
 }
 
 test "JWT HS256 RBAC verification (401 unauth, 403 insufficient role, 200 authorized)" {
@@ -71,13 +92,16 @@ test "JWT HS256 RBAC verification (401 unauth, 403 insufficient role, 200 author
     assert(verificar_jwt_rbac(admin_tok, secret, clk, "ADMIN") == 200, "ADMIN token accesses ADMIN route")
 }
 
-test "MCP tool catalog exposes all 4 PetShop tools with JSON schemas" {
+test "MCP tool catalog exposes all 4 PetShop tools with aligned JSON schemas" {
     let tools = petshop_mcp_tools()
     assert(tools.length == 4, "PetShop exposes exactly 4 MCP tools")
     assert(tools[0].name == "petshop_list_catalog", "tool 0 is petshop_list_catalog")
+    assert(str_contains(tools[0].input_schema_json, "\"enum\""), "category schema advertises enum")
     assert(tools[1].name == "petshop_get_pet", "tool 1 is petshop_get_pet")
     assert(tools[2].name == "petshop_quote_currency", "tool 2 is petshop_quote_currency")
+    assert(str_contains(tools[2].input_schema_json, "\"USD\""), "currency schema advertises supported ISO 4217 codes")
     assert(tools[3].name == "petshop_system_status", "tool 3 is petshop_system_status")
+    assert(str_contains(tools[3].description, "public-safe"), "system status advertises public-safe boundary")
 }
 
 test "Enterprise stdlib integration: RequestContext, cumulative i18n Validation & Page[T]" {
@@ -113,4 +137,20 @@ test "Recoverable DriverError maps cleanly to HTTP status codes without leaking 
     assert(driver_error_http_status(e_ambig) == 503 and driver_error_code(e_ambig) == "ambiguous_write_reconcile", "AmbiguousWrite -> 503 reconcile")
     assert(driver_error_http_status(e_notfound) == 404, "NotFound -> 404")
     assert(normalizar_ruta_metricas("/ready") == "/ready", "/ready route preserved in metrics")
+}
+
+test "Query-layer category filter validates allowlist and rejects invalid categories" {
+    let ok_all = match validar_categoria_filtro("") {
+        Result::Ok(c) => c == "all",
+        Result::Err(_) => false
+    }
+    let ok_cat = match validar_categoria_filtro("  CAT ") {
+        Result::Ok(c) => c == "cat",
+        Result::Err(_) => false
+    }
+    let bad_cat = match validar_categoria_filtro("dragon") {
+        Result::Ok(_) => false,
+        Result::Err(_) => true
+    }
+    assert(ok_all and ok_cat and bad_cat, "category filter normalizes valid values and rejects unknown ones")
 }

@@ -75,6 +75,8 @@ struct AdminStats {
     pets_pg: Int,
     pets_view: Int,
     outbox_pending: Int,
+    outbox_processing: Int,
+    outbox_expired_leases: Int,
     outbox_dlq: Int,
     photos_stored: Int,
     photos_bytes: Int,
@@ -92,13 +94,24 @@ struct TraceEntry {
     role: String
 }
 
-/// Cotización multi-divisa exacta ISO 4217 formateada por locale (`GET /pets/{id}/quote?currency=EUR`).
+/// Cotización multi-divisa exacta ISO 4217 sin ambigüedad entre moneda origen y destino (`GET /pets/{id}/quote`).
 struct PetQuote {
     id: String,
-    price_cents: Int,
-    currency: String,
+    source_amount_minor: Int,
+    source_currency: String,
+    amount_minor: Int,
+    target_currency: String,
     formatted: String,
     locale: String
+}
+
+/// Estado público seguro de disponibilidad (`petshop_system_status` MCP — sin conteos internos privilegiados).
+struct PublicSystemStatus {
+    status: String,
+    version: String,
+    stage: String,
+    postgres: String,
+    mongodb: String
 }
 
 /// Estado de salud pública del microservicio (`GET /health` — liveness).
@@ -120,6 +133,19 @@ struct ReadinessStatus {
 /// Resultado de drenar eventos pendientes del Transactional Outbox hacia MongoDB.
 struct OutboxFlushResult {
     flushed: Int
+}
+
+/// Resultado de reproducir un evento de la DLQ (`POST /admin/outbox/dlq/{id}/replay`).
+struct OutboxDlqReplayResult {
+    replayed: Bool,
+    dlq_id: Int,
+    outbox_event_id: Int
+}
+
+/// Resultado de reconciliación y GC de blobs de fotos huérfanos (`POST /admin/photos/reconcile`).
+struct PhotoReconcileResult {
+    reconciled: Bool,
+    deleted_blobs: Int
 }
 
 /// Confirmación tipada de baja lógica/física de una mascota (`DELETE /pets/{id}`).
@@ -207,6 +233,20 @@ interface QueryViewPets {
         requires id.length > 0
 
     fn listar_catalogo(borrow self: Self) -> Result[String, DriverError]
+
+    fn listar_por_categoria(borrow self: Self, category: String) -> Result[String, DriverError]
+}
+
+/// Valida y normaliza un filtro de categoría permitido en API REST y MCP (`all|cat|dog|bird|rabbit|other`).
+fn validar_categoria_filtro(raw_cat: String) -> Result[String, String] {
+    let trimmed = str_trim(str_to_lower(raw_cat))
+    if trimmed.length == 0 or trimmed == "all" {
+        return Result::Ok("all")
+    }
+    if trimmed == "cat" or trimmed == "dog" or trimmed == "bird" or trimmed == "rabbit" or trimmed == "other" {
+        return Result::Ok(trimmed)
+    }
+    return Result::Err("invalid_category: " + raw_cat)
 }
 
 /// Valida que un importe en céntimos cumpla el tipo refinado `PrecioMascota` (`> 0`).

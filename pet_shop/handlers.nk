@@ -143,18 +143,27 @@ fn registrar_traza_y_metricas(
     }
 }
 
-/// Refreshes Prometheus v3 gauges from PostgreSQL, MongoDB, and the PG pool via recoverable `*_try` calls.
+/// Refreshes Prometheus v3 gauges in O(1) without scanning the full MongoDB collection (Phase 68/70 `#40`, `#42`).
 /// Never overwrites gauges with fake zeros when a dependency is unreachable.
-fn refrescar_gauges_prometheus(repo_cmd: RepoPostgresOutbox, vista_qry: VistaMongoPets) {
+fn refrescar_gauges_prometheus(repo_cmd: RepoPostgresOutbox, clk: ClockCap) {
+    let now_ms = clock_now_ms(clk)
     match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets") {
         Result::Ok(n) => { let _ = metric_gauge_set_labeled("petshop_catalog_pets", obs_labels1("store", "postgres"), to_float(n)) },
         Result::Err(_) => {}
     }
-    match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status != 'DLQ'") {
+    match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status = 'PENDING'") {
         Result::Ok(n) => { let _ = metric_gauge_set("petshop_outbox_pending_events", to_float(n)) },
         Result::Err(_) => {}
     }
-    match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_dlq") {
+    match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status = 'PROCESSING'") {
+        Result::Ok(n) => { let _ = metric_gauge_set("petshop_outbox_processing_events", to_float(n)) },
+        Result::Err(_) => {}
+    }
+    match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status = 'PROCESSING' AND lease_until_ms > 0 AND lease_until_ms <= " + to_string(now_ms)) {
+        Result::Ok(n) => { let _ = metric_gauge_set("petshop_outbox_expired_leases", to_float(n)) },
+        Result::Err(_) => {}
+    }
+    match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_dlq WHERE replayed = FALSE") {
         Result::Ok(n) => { let _ = metric_gauge_set("petshop_outbox_dlq_events", to_float(n)) },
         Result::Err(_) => {}
     }
@@ -164,17 +173,6 @@ fn refrescar_gauges_prometheus(repo_cmd: RepoPostgresOutbox, vista_qry: VistaMon
     }
     match pg_count_try(repo_cmd.pg, "SELECT COALESCE(SUM(photo_bytes), 0) AS cnt FROM pets") {
         Result::Ok(n) => { let _ = metric_gauge_set("petshop_photos_bytes_total", to_float(n)) },
-        Result::Err(_) => {}
-    }
-    match vista_qry.listar_catalogo() {
-        Result::Ok(mongo_raw) => {
-            match json_parse(mongo_raw) {
-                JsonParseResult::JsonOk(mdoc) => {
-                    let _ = metric_gauge_set_labeled("petshop_catalog_pets", obs_labels1("store", "mongodb"), to_float(jdoc_len(mdoc)))
-                },
-                JsonParseResult::JsonInvalid(_e) => {}
-            }
-        },
         Result::Err(_) => {}
     }
 
@@ -294,7 +292,7 @@ fn atender_peticion_rest(
 
             // 1a. Endpoint Prometheus v3 (`/metrics`)
             if (metodo == "GET") and route_match("/metrics", ruta) {
-                refrescar_gauges_prometheus(repo_cmd, vista_qry)
+                refrescar_gauges_prometheus(repo_cmd, clk)
                 let prom_body = metrics_prometheus()
                 let _ = http_respond_typed(reply, 200, "text/plain; version=0.0.4; charset=utf-8", prom_body)
                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "prometheus")
@@ -376,7 +374,8 @@ fn atender_peticion_rest(
                         return true
                     }
                 }
-                let outbox_pending = match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status != 'DLQ'") {
+                let now_stats_ms = clock_now_ms(clk)
+                let outbox_pending = match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status = 'PENDING'") {
                     Result::Ok(n) => n,
                     Result::Err(err) => {
                         let st = driver_error_http_status(err)
@@ -385,7 +384,15 @@ fn atender_peticion_rest(
                         return true
                     }
                 }
-                let outbox_dlq = match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_dlq") {
+                let outbox_processing = match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status = 'PROCESSING'") {
+                    Result::Ok(n) => n,
+                    Result::Err(_) => 0
+                }
+                let outbox_expired_leases = match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status = 'PROCESSING' AND lease_until_ms > 0 AND lease_until_ms <= " + to_string(now_stats_ms)) {
+                    Result::Ok(n) => n,
+                    Result::Err(_) => 0
+                }
+                let outbox_dlq = match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_dlq WHERE replayed = FALSE") {
                     Result::Ok(n) => n,
                     Result::Err(err) => {
                         let st = driver_error_http_status(err)
@@ -434,12 +441,79 @@ fn atender_peticion_rest(
                     pets_pg: pg_count,
                     pets_view: mongo_count,
                     outbox_pending: outbox_pending,
+                    outbox_processing: outbox_processing,
+                    outbox_expired_leases: outbox_expired_leases,
                     outbox_dlq: outbox_dlq,
                     photos_stored: photos_stored,
                     photos_bytes: photos_bytes,
                     stage: stage
                 })
                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "ADMIN")
+                return true
+            }
+
+            // 1d-bis. Replay seguro e idempotente de un evento DLQ (`POST /admin/outbox/dlq/:id/replay`, rol ADMIN)
+            if (metodo == "POST") and route_match("/admin/outbox/dlq/:id/replay", ruta) {
+                let auth_code = verificar_jwt_rbac(token, secreto, clk, "ADMIN")
+                if auth_code != 200 {
+                    let err_key = if auth_code == 403 { "forbidden_role" } else { "unauthorized_token" }
+                    responder_error_i18n(reply, fs_i18n, auth_code, err_key, lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, auth_code, t0, clk, "denied")
+                    return true
+                }
+                let params = route_params("/admin/outbox/dlq/:id/replay", ruta)
+                let dlq_id = match parse_int(map_get_or(params, "id", "0")) {
+                    Result::Ok(n) => n,
+                    Result::Err(_) => 0
+                }
+                if dlq_id <= 0 {
+                    responder_error_i18n(reply, fs_i18n, 400, "invalid_dlq_id", lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "ADMIN")
+                    return true
+                }
+                match reproducir_dlq_evento(repo_cmd.pg, clk, dlq_id) {
+                    Result::Ok(opt_res) => match opt_res {
+                        Option::Some(res) => {
+                            if auto_relay {
+                                let _ = procesar_outbox_batch_sized(repo_cmd.pg, vista_qry.mongo, clk, batch_size)
+                            }
+                            reply |> http_json(200, res)
+                            registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "ADMIN")
+                        },
+                        Option::None => {
+                            responder_error_i18n(reply, fs_i18n, 404, "dlq_event_not_found", lang)
+                            registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "ADMIN")
+                        }
+                    },
+                    Result::Err(err) => {
+                        let st = driver_error_http_status(err)
+                        responder_error_i18n(reply, fs_i18n, st, driver_error_code(err), lang)
+                        registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, st, t0, clk, "ADMIN")
+                    }
+                }
+                return true
+            }
+
+            // 1d-ter. Reconciliación y GC de blobs de fotos huérfanos (`POST /admin/photos/reconcile`, rol ADMIN)
+            if (metodo == "POST") and route_match("/admin/photos/reconcile", ruta) {
+                let auth_code = verificar_jwt_rbac(token, secreto, clk, "ADMIN")
+                if auth_code != 200 {
+                    let err_key = if auth_code == 403 { "forbidden_role" } else { "unauthorized_token" }
+                    responder_error_i18n(reply, fs_i18n, auth_code, err_key, lang)
+                    registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, auth_code, t0, clk, "denied")
+                    return true
+                }
+                match reconciliar_fotos_huerfanas(repo_cmd.pg, fs_photos, clk, 0) {
+                    Result::Ok(deleted_blobs) => {
+                        reply |> http_json(200, PhotoReconcileResult { reconciled: true, deleted_blobs: deleted_blobs })
+                        registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "ADMIN")
+                    },
+                    Result::Err(err) => {
+                        let st = driver_error_http_status(err)
+                        responder_error_i18n(reply, fs_i18n, st, driver_error_code(err), lang)
+                        registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, st, t0, clk, "ADMIN")
+                    }
+                }
                 return true
             }
 
@@ -460,9 +534,19 @@ fn atender_peticion_rest(
                 return true
             }
 
-            // 2. Lado de Lectura CQRS (MongoDB `pets_view` con error 503 controlado si cae MongoDB)
+            // 2. Lado de Lectura CQRS (MongoDB `pets_view` con filtrado en capa de consulta y error 503 controlado)
             if (metodo == "GET") and route_match("/pets", ruta) {
-                match vista_qry.listar_catalogo() {
+                let query = route_parse_query(ruta)
+                let raw_cat = map_get_or(query, "category", "all")
+                let cat = match validar_categoria_filtro(raw_cat) {
+                    Result::Ok(c) => c,
+                    Result::Err(_err_msg) => {
+                        responder_error_i18n(reply, fs_i18n, 400, "invalid_category", lang)
+                        registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "public")
+                        return true
+                    }
+                }
+                match vista_qry.listar_por_categoria(cat) {
                     Result::Ok(lista_json) => {
                         let _ = http_respond(reply, 200, lista_json)
                         registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "public")
@@ -476,7 +560,7 @@ fn atender_peticion_rest(
                 return true
             }
 
-            // 2a. Servir foto binaria de mascota desde `FsCap` (`GET /pets/:id/photo`)
+            // 2a. Servir foto binaria content-addressed desde `FsCap` (`GET /pets/:id/photo`)
             if (metodo == "GET") and route_match("/pets/:id/photo", ruta) {
                 let params = route_params("/pets/:id/photo", ruta)
                 let pid = map_get_or(params, "id", "")
@@ -485,7 +569,7 @@ fn atender_peticion_rest(
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "public")
                     return true
                 }
-                let row_doc = match pg_query_doc_try(repo_cmd.pg, "SELECT photo_mime FROM pets WHERE id = $1", [pid]) {
+                let row_doc = match pg_query_doc_try(repo_cmd.pg, "SELECT photo_mime, photo_filename FROM pets WHERE id = $1", [pid]) {
                     Result::Ok(d) => d,
                     Result::Err(err) => {
                         let st = driver_error_http_status(err)
@@ -499,15 +583,21 @@ fn atender_peticion_rest(
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "public")
                     return true
                 }
-                let mime = jdoc_str_or(jdoc_at(row_doc, 0), "photo_mime", "")
+                let prow = jdoc_at(row_doc, 0)
+                let mime = jdoc_str_or(prow, "photo_mime", "")
                 let ext = ext_for_mime(mime)
                 if ext.length == 0 {
                     responder_error_i18n(reply, fs_i18n, 404, "photo_not_found", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "public")
                     return true
                 }
-                let filename = pid + "." + ext
-                if not fs_exists(fs_photos, filename) {
+                let stored_filename = jdoc_str_or(prow, "photo_filename", "")
+                let filename = if stored_filename.length > 0 { stored_filename } else { pid + "." + ext }
+                let file_present = match fs_exists_try(fs_photos, filename) {
+                    Result::Ok(b) => b,
+                    Result::Err(_) => false
+                }
+                if not file_present {
                     responder_error_i18n(reply, fs_i18n, 404, "photo_not_found", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "public")
                     return true
@@ -526,6 +616,15 @@ fn atender_peticion_rest(
                     responder_error_i18n(reply, fs_i18n, 400, "missing_pet_id", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "public")
                     return true
+                }
+                let target_cur = map_get_or(query, "currency", "EUR")
+                match tasa_desde_eur_try(target_cur) {
+                    Result::Ok(_) => {},
+                    Result::Err(_) => {
+                        responder_error_i18n(reply, fs_i18n, 400, "unsupported_currency", lang)
+                        registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "public")
+                        return true
+                    }
                 }
                 let doc_raw = match vista_qry.obtener_por_id(qid) {
                     Result::Ok(opt_doc) => match opt_doc {
@@ -546,20 +645,18 @@ fn atender_peticion_rest(
                 match json_parse(doc_raw) {
                     JsonParseResult::JsonOk(pdoc) => {
                         let base_minor = jdoc_int(pdoc, "price_cents")
-                        let target_cur = map_get_or(query, "currency", "EUR")
-                        let base_eur = money_from_minor(base_minor, "EUR")
-                        let converted = money_convert(base_eur, tasa_desde_eur(target_cur), target_cur)
                         let loc_tag = if accept_lang.length > 0 { accept_lang } else { lang }
-                        let formatted = money_format(loc_tag, converted, "symbol")
-                        let _ = metric_inc_labeled("petshop_fx_quotes_total", obs_labels1("currency", money_currency(converted)), 1)
-                        reply |> http_json(200, PetQuote {
-                            id: qid,
-                            price_cents: base_minor,
-                            currency: money_currency(converted),
-                            formatted: formatted,
-                            locale: loc_tag
-                        })
-                        registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "public")
+                        match cotizar_mascota_try(qid, base_minor, target_cur, loc_tag) {
+                            Result::Ok(quote) => {
+                                let _ = metric_inc_labeled("petshop_fx_quotes_total", obs_labels1("currency", quote.target_currency), 1)
+                                reply |> http_json(200, quote)
+                                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "public")
+                            },
+                            Result::Err(_) => {
+                                responder_error_i18n(reply, fs_i18n, 400, "unsupported_currency", lang)
+                                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "public")
+                            }
+                        }
                     },
                     JsonParseResult::JsonInvalid(_e) => {
                         responder_error_i18n(reply, fs_i18n, 500, "invalid_json", lang)
@@ -680,15 +777,21 @@ fn atender_peticion_rest(
                             registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 415, t0, clk, "WRITER")
                             return true
                         }
-                        let ext = ext_for_mime(mime)
-                        let filename = "{pet_id}.{ext}"
-                        // Remove any stale photo with a different extension
-                        for candidate_ext in ["jpg", "png", "webp"] {
-                            let old_f = "{pet_id}.{candidate_ext}"
-                            if (old_f != filename) and fs_exists(fs_photos, old_f) {
-                                let _ = fs_delete(fs_photos, old_f)
-                            }
+                        let digest = match base64_sha256(b64) {
+                            Result::Ok(h) => h,
+                            Result::Err(_) => ""
                         }
+                        if digest.length < 16 {
+                            let _ = metric_inc_labeled("petshop_photo_uploads_total", obs_labels2("mime", mime, "outcome", "io_error"), 1)
+                            responder_error_i18n(reply, fs_i18n, 500, "invalid_photo_base64", lang)
+                            registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 500, t0, clk, "WRITER")
+                            return true
+                        }
+                        let ext = ext_for_mime(mime)
+                        let sha_prefix = str_slice(digest, 0, 16)
+                        let filename = "{pet_id}_{sha_prefix}.{ext}"
+                        // Fase 69 (`#41`): escribir primero el nuevo blob inmutable content-addressed;
+                        // nunca borrar el blob anterior antes de confirmar el commit en PostgreSQL.
                         let written = match fs_write_base64_try(fs_photos, filename, b64) {
                             Result::Ok(n) => n,
                             Result::Err(_e) => -1
@@ -699,14 +802,12 @@ fn atender_peticion_rest(
                             registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 500, t0, clk, "WRITER")
                             return true
                         }
-                        let digest = match base64_sha256(b64) {
-                            Result::Ok(h) => h,
-                            Result::Err(_) => ""
-                        }
                         let photo_url = "/pets/{pet_id}/photo"
-                        let upd_res = actualizar_foto_en_pg(repo_cmd.pg, pet_id, photo_url, mime, written)
+                        let upd_res = actualizar_foto_en_pg(repo_cmd.pg, clk, pet_id, photo_url, mime, written, digest, filename)
                         match upd_res {
                             CmdResult::CmdOk(_c, _m) => {
+                                // Solo tras el commit PG limpiamos los blobs antiguos encolados en `photo_blob_gc`
+                                let _ = reconciliar_fotos_huerfanas(repo_cmd.pg, fs_photos, clk, 0)
                                 if auto_relay {
                                     let _ = procesar_outbox_batch_sized(repo_cmd.pg, vista_qry.mongo, clk, batch_size)
                                 }
@@ -723,7 +824,8 @@ fn atender_peticion_rest(
                                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "WRITER")
                             },
                             CmdResult::CmdErr(code, err) => {
-                                let _ = fs_delete(fs_photos, filename)
+                                // Rollback seguro: borrar únicamente el blob nuevo no publicado si ninguna fila lo referencia
+                                let _ = reconciliar_fotos_huerfanas(repo_cmd.pg, fs_photos, clk, 0)
                                 let _ = metric_inc_labeled("petshop_photo_uploads_total", obs_labels2("mime", mime, "outcome", "not_found"), 1)
                                 responder_error_i18n(reply, fs_i18n, code, err.error, lang)
                                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, code, t0, clk, "WRITER")
@@ -738,7 +840,7 @@ fn atender_peticion_rest(
                 }
             }
 
-            // 3b. Eliminación de foto binaria (`DELETE /pets/:id/photo`)
+            // 3b. Eliminación recuperable de foto binaria (`DELETE /pets/:id/photo`): primero commit PG, luego GC
             if (metodo == "DELETE") and route_match("/pets/:id/photo", ruta) {
                 let params = route_params("/pets/:id/photo", ruta)
                 let pet_id = map_get_or(params, "id", "")
@@ -747,14 +849,11 @@ fn atender_peticion_rest(
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                     return true
                 }
-                for candidate_ext in ["jpg", "png", "webp"] {
-                    let fname = "{pet_id}.{candidate_ext}"
-                    if fs_exists(fs_photos, fname) {
-                        let _ = fs_delete(fs_photos, fname)
-                    }
-                }
-                let upd_res = actualizar_foto_en_pg(repo_cmd.pg, pet_id, "", "", 0)
+                let upd_res = actualizar_foto_en_pg(repo_cmd.pg, clk, pet_id, "", "", 0, "", "")
                 let st = responder_cmd(reply, fs_i18n, upd_res, repo_cmd.pg, vista_qry.mongo, clk, auto_relay, batch_size, lang)
+                if st >= 200 and st < 300 {
+                    let _ = reconciliar_fotos_huerfanas(repo_cmd.pg, fs_photos, clk, 0)
+                }
                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, st, t0, clk, "WRITER")
                 return true
             }
@@ -851,14 +950,11 @@ fn atender_peticion_rest(
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                     return true
                 }
-                for candidate_ext in ["jpg", "png", "webp"] {
-                    let fname = "{pet_id}.{candidate_ext}"
-                    if fs_exists(fs_photos, fname) {
-                        let _ = fs_delete(fs_photos, fname)
-                    }
-                }
                 let cmd_res = repo_cmd.eliminar_mascota(pet_id)
                 let st = responder_cmd(reply, fs_i18n, cmd_res, repo_cmd.pg, vista_qry.mongo, clk, auto_relay, batch_size, lang)
+                if st >= 200 and st < 300 {
+                    let _ = reconciliar_fotos_huerfanas(repo_cmd.pg, fs_photos, clk, 0)
+                }
                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, st, t0, clk, "WRITER")
                 return true
             }

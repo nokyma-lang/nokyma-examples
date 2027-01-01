@@ -23,23 +23,50 @@ impl QueryViewPets for VistaMongoPets {
     fn listar_catalogo(borrow self: Self) -> Result[String, DriverError] {
         return mongo_find_all_try(self.mongo, "pets_view", "{}")
     }
+
+    /// Filtra el catálogo directamente en MongoDB (capa de consulta) para una categoría ya validada (Fase 70 `#42`).
+    fn listar_por_categoria(borrow self: Self, category: String) -> Result[String, DriverError] {
+        if category.length == 0 or category == "all" {
+            return mongo_find_all_try(self.mongo, "pets_view", "{}")
+        }
+        let filter_json = "{\"category\":\"" + category + "\"}"
+        return mongo_find_all_try(self.mongo, "pets_view", filter_json)
+    }
 }
 
-/// Drena hasta `batch_size` eventos pendientes de `outbox_events` en 3 fases sin retener locks PG durante I/O remoto,
-/// usando exclusivamente APIs recuperables `pg_*_try` / `mongo_*_try`.
-fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, clk: ClockCap, batch_size: Int) -> Int
+/// Drena hasta `batch_size` eventos del Transactional Outbox con:
+/// - Recuperación automática de leases caducados (`lease_until_ms <= now_ms`) preservando `retry_count`
+/// - Orden causal estricto por agregado entre múltiples relays concurrentes (`DISTINCT ON (aggregate_id)`)
+/// - Proyección MongoDB idempotente fuera de locks PostgreSQL
+/// - ACK/Retry/DLQ condicionado al propietario del lease (`AND lease_owner = $2`) (Fase 68 `#40`).
+fn procesar_outbox_batch_worker(
+    pg: PgCap,
+    mongo: MongoCap,
+    clk: ClockCap,
+    batch_size: Int,
+    worker_id: String,
+    lease_ms: Int
+) -> Int
     requires batch_size > 0
+    requires worker_id.length > 0
+    requires lease_ms > 0
     ensures result >= 0
 {
     let t0 = clock_now_ms(clk)
+    let lease_until = t0 + lease_ms
 
-    // Fase 1: Claim corto en PostgreSQL (sin llamadas remotas dentro de la transacción)
+    // Fase 1: Recuperar leases caducados y reclamar la cabeza pendiente por agregado en una única PgTx corta
     let mut claim_tx = match pg_begin_try(pg) {
         Result::Ok(t) => t,
         Result::Err(_) => { return 0 }
     }
-    let sql_claim = "UPDATE outbox_events SET status = 'PROCESSING' WHERE id IN (SELECT id FROM outbox_events WHERE published = FALSE AND status = 'PENDING' ORDER BY id ASC LIMIT CAST($1 AS INTEGER) FOR UPDATE SKIP LOCKED) RETURNING id, event_type, aggregate_id, payload_json, retry_count"
-    let filas_doc = match pg_tx_query_doc_try(claim_tx, sql_claim, [to_string(batch_size)]) {
+    let _ = pg_tx_exec_try(
+        claim_tx,
+        "UPDATE outbox_events SET status = 'PENDING', lease_owner = '', lease_until_ms = 0 WHERE published = FALSE AND status = 'PROCESSING' AND lease_until_ms > 0 AND lease_until_ms <= CAST($1 AS BIGINT)",
+        [to_string(t0)]
+    )
+    let sql_claim = "UPDATE outbox_events SET status = 'PROCESSING', lease_owner = $2, lease_until_ms = CAST($3 AS BIGINT) WHERE id IN (SELECT id FROM outbox_events WHERE id IN (SELECT head.id FROM (SELECT DISTINCT ON (aggregate_id) id, status FROM outbox_events WHERE published = FALSE AND status != 'PUBLISHED' ORDER BY aggregate_id, id ASC) head WHERE head.status = 'PENDING') ORDER BY id ASC LIMIT CAST($1 AS INTEGER) FOR UPDATE SKIP LOCKED) RETURNING id, event_type, aggregate_id, payload_json, retry_count"
+    let filas_doc = match pg_tx_query_doc_try(claim_tx, sql_claim, [to_string(batch_size), worker_id, to_string(lease_until)]) {
         Result::Ok(d) => d,
         Result::Err(_) => { return 0 }
     }
@@ -48,9 +75,8 @@ fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, clk: ClockCap, batch_
         Result::Err(_) => { return 0 }
     }
 
-    // Fase 2 y 3: Proyección MongoDB fuera de locks PG + ACK/DLQ corto por evento
+    // Fase 2 y 3: Proyección idempotente en MongoDB fuera de locks PG + ACK/Retry/DLQ con chequeo de lease_owner
     let total = jdoc_len(filas_doc)
-    let mut failed_aggs: Map[String, String] = map_new()
     let mut publicados = 0
     for idx in 0..total {
         let evento = jdoc_at(filas_doc, idx)
@@ -60,39 +86,41 @@ fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, clk: ClockCap, batch_
         let payload = jdoc_str(evento, "payload_json")
         let retries = jdoc_int(evento, "retry_count")
 
-        // Orden causal estricto por agregado dentro del lote
-        if map_get_or(failed_aggs, agg_id, "") == "1" {
-            match pg_begin_try(pg) {
-                Result::Ok(rtx_raw) => {
-                    let mut revert_tx = rtx_raw
-                    let _ = pg_tx_exec_try(revert_tx, "UPDATE outbox_events SET status = 'PENDING' WHERE id = CAST($1 AS INTEGER)", [to_string(ev_id)])
-                    let _ = pg_commit_try(revert_tx)
-                },
-                Result::Err(_) => {}
-            }
-        } else {
-            let proyectado = if ev_tipo == "PET_UPSERTED" {
-                match mongo_upsert_doc_try(mongo, "pets_view", agg_id, payload) {
-                    Result::Ok(ok) => ok,
-                    Result::Err(_) => false
-                }
-            } else {
-                if ev_tipo == "PET_DELETED" {
-                    match mongo_delete_one_try(mongo, "pets_view", agg_id) {
-                        Result::Ok(ok) => ok,
-                        Result::Err(_) => false
-                    }
-                } else {
+        let mut last_err = ""
+        let proyectado = if ev_tipo == "PET_UPSERTED" {
+            match mongo_upsert_doc_try(mongo, "pets_view", agg_id, payload) {
+                Result::Ok(ok) => ok,
+                Result::Err(err) => {
+                    last_err = driver_error_code(err)
                     false
                 }
             }
+        } else {
+            if ev_tipo == "PET_DELETED" {
+                match mongo_delete_one_try(mongo, "pets_view", agg_id) {
+                    Result::Ok(ok) => ok,
+                    Result::Err(err) => {
+                        last_err = driver_error_code(err)
+                        false
+                    }
+                }
+            } else {
+                last_err = "unsupported_event_type"
+                false
+            }
+        }
 
-            match pg_begin_try(pg) {
-                Result::Ok(atx_raw) => {
-                    let mut ack_tx = atx_raw
-                    if proyectado {
-                        match pg_tx_exec_try(ack_tx, "UPDATE outbox_events SET published = TRUE, status = 'PUBLISHED' WHERE id = CAST($1 AS INTEGER)", [to_string(ev_id)]) {
-                            Result::Ok(_) => {
+        match pg_begin_try(pg) {
+            Result::Ok(atx_raw) => {
+                let mut ack_tx = atx_raw
+                if proyectado {
+                    match pg_tx_query_doc_try(
+                        ack_tx,
+                        "UPDATE outbox_events SET published = TRUE, status = 'PUBLISHED', lease_owner = '', lease_until_ms = 0, last_error = '' WHERE id = CAST($1 AS INTEGER) AND lease_owner = $2 RETURNING id",
+                        [to_string(ev_id), worker_id]
+                    ) {
+                        Result::Ok(acked_rows) => {
+                            if jdoc_len(acked_rows) > 0 {
                                 match pg_commit_try(ack_tx) {
                                     Result::Ok(_) => {
                                         publicados = publicados + 1
@@ -101,27 +129,53 @@ fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, clk: ClockCap, batch_
                                     },
                                     Result::Err(_) => {}
                                 }
+                            } else {
+                                let _ = pg_commit_try(ack_tx)
+                            }
+                        },
+                        Result::Err(_) => {}
+                    }
+                } else {
+                    let next_retry = retries + 1
+                    let err_reason = if last_err.length > 0 { last_err } else { "projection_failed" }
+                    if next_retry >= 3 {
+                        match pg_tx_query_doc_try(
+                            ack_tx,
+                            "UPDATE outbox_events SET status = 'DLQ', retry_count = CAST($2 AS INTEGER), lease_owner = '', lease_until_ms = 0, last_error = $3 WHERE id = CAST($1 AS INTEGER) AND lease_owner = $4 RETURNING id",
+                            [to_string(ev_id), to_string(next_retry), err_reason, worker_id]
+                        ) {
+                            Result::Ok(dlq_rows) => {
+                                if jdoc_len(dlq_rows) > 0 {
+                                    let _ = pg_tx_exec_try(
+                                        ack_tx,
+                                        "INSERT INTO outbox_dlq (outbox_event_id, event_type, aggregate_id, payload_json, reason) VALUES (CAST($1 AS INTEGER), $2, $3, $4, $5)",
+                                        [to_string(ev_id), ev_tipo, agg_id, payload, err_reason]
+                                    )
+                                    let dlq_labels = map_new() |> map_set("event_type", ev_tipo) |> map_set("outcome", "dlq")
+                                    let _ = metric_inc_labeled("petshop_outbox_events_total", dlq_labels, 1)
+                                }
                             },
                             Result::Err(_) => {}
                         }
                     } else {
-                        failed_aggs = map_set(failed_aggs, agg_id, "1")
-                        let next_retry = retries + 1
-                        if next_retry >= 3 {
-                            let _ = pg_tx_exec_try(ack_tx, "UPDATE outbox_events SET status = 'DLQ', retry_count = CAST($2 AS INTEGER) WHERE id = CAST($1 AS INTEGER)", [to_string(ev_id), to_string(next_retry)])
-                            let _ = pg_tx_exec_try(ack_tx, "INSERT INTO outbox_dlq (outbox_event_id, event_type, aggregate_id, payload_json, reason) VALUES (CAST($1 AS INTEGER), $2, $3, $4, $5)", [to_string(ev_id), ev_tipo, agg_id, payload, "projection_failed_after_3_retries"])
-                            let dlq_labels = map_new() |> map_set("event_type", ev_tipo) |> map_set("outcome", "dlq")
-                            let _ = metric_inc_labeled("petshop_outbox_events_total", dlq_labels, 1)
-                        } else {
-                            let _ = pg_tx_exec_try(ack_tx, "UPDATE outbox_events SET status = 'PENDING', retry_count = CAST($2 AS INTEGER) WHERE id = CAST($1 AS INTEGER)", [to_string(ev_id), to_string(next_retry)])
-                            let ret_labels = map_new() |> map_set("event_type", ev_tipo) |> map_set("outcome", "retry")
-                            let _ = metric_inc_labeled("petshop_outbox_events_total", ret_labels, 1)
+                        match pg_tx_query_doc_try(
+                            ack_tx,
+                            "UPDATE outbox_events SET status = 'PENDING', retry_count = CAST($2 AS INTEGER), lease_owner = '', lease_until_ms = 0, last_error = $3 WHERE id = CAST($1 AS INTEGER) AND lease_owner = $4 RETURNING id",
+                            [to_string(ev_id), to_string(next_retry), err_reason, worker_id]
+                        ) {
+                            Result::Ok(ret_rows) => {
+                                if jdoc_len(ret_rows) > 0 {
+                                    let ret_labels = map_new() |> map_set("event_type", ev_tipo) |> map_set("outcome", "retry")
+                                    let _ = metric_inc_labeled("petshop_outbox_events_total", ret_labels, 1)
+                                }
+                            },
+                            Result::Err(_) => {}
                         }
-                        let _ = pg_commit_try(ack_tx)
                     }
-                },
-                Result::Err(_) => {}
-            }
+                    let _ = pg_commit_try(ack_tx)
+                }
+            },
+            Result::Err(_) => {}
         }
     }
 
@@ -133,9 +187,51 @@ fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, clk: ClockCap, batch_
     return publicados
 }
 
+/// Drena hasta `batch_size` eventos pendientes de `outbox_events` (worker por defecto con lease de 30s).
+fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, clk: ClockCap, batch_size: Int) -> Int
+    requires batch_size > 0
+    ensures result >= 0
+{
+    let worker_id = "relay-" + to_string(clock_now_ms(clk))
+    return procesar_outbox_batch_worker(pg, mongo, clk, batch_size, worker_id, 30000)
+}
+
 /// Drena hasta 50 eventos pendientes de `outbox_events` (wrapper por defecto).
 fn procesar_outbox_batch(pg: PgCap, mongo: MongoCap, clk: ClockCap) -> Int
     ensures result >= 0
 {
     return procesar_outbox_batch_sized(pg, mongo, clk, 50)
+}
+
+/// Reproduce de forma segura e idempotente un evento desde `outbox_dlq` devolviéndolo a `PENDING` (Fase 68 `#40`).
+fn reproducir_dlq_evento(pg: PgCap, clk: ClockCap, dlq_id: Int) -> Result[Option[OutboxDlqReplayResult], DriverError]
+    requires dlq_id > 0
+{
+    let now_ms = clock_now_ms(clk)
+    let mut tx = pg_begin_try(pg)?
+    let dlq_doc = pg_tx_query_doc_try(
+        tx,
+        "SELECT id, outbox_event_id FROM outbox_dlq WHERE id = CAST($1 AS INTEGER)",
+        [to_string(dlq_id)]
+    )?
+    if jdoc_len(dlq_doc) == 0 {
+        return Result::Ok(Option::None)
+    }
+    let outbox_event_id = jdoc_int(jdoc_at(dlq_doc, 0), "outbox_event_id")
+    let _ = pg_tx_exec_try(
+        tx,
+        "UPDATE outbox_events SET published = FALSE, status = 'PENDING', retry_count = 0, lease_owner = '', lease_until_ms = 0, last_error = '' WHERE id = CAST($1 AS INTEGER)",
+        [to_string(outbox_event_id)]
+    )?
+    let _ = pg_tx_exec_try(
+        tx,
+        "UPDATE outbox_dlq SET replayed = TRUE, replayed_at_ms = CAST($2 AS BIGINT) WHERE id = CAST($1 AS INTEGER)",
+        [to_string(dlq_id), to_string(now_ms)]
+    )?
+    let _ = pg_commit_try(tx)?
+    return Result::Ok(Option::Some(OutboxDlqReplayResult {
+        replayed: true,
+        dlq_id: dlq_id,
+        outbox_event_id: outbox_event_id
+    }))
 }

@@ -23,9 +23,15 @@ fn pg_count_try(pg: PgCap, sql: String) -> Result[Int, DriverError] {
     return Result::Ok(extraer_pg_count(doc))
 }
 
-/// Returns deterministic ISO 4217 FX rate from EUR using native `Map[String, String]` (zero Float drift).
-fn tasa_desde_eur(currency: String) -> String {
+/// Returns deterministic ISO 4217 FX rate from EUR or an explicit error for unsupported currencies (Phase 70 `#42`).
+/// Never invents a fallback `1.0` exchange rate for unknown currency codes.
+fn tasa_desde_eur_try(raw_currency: String) -> Result[String, String] {
+    let cur = str_trim(str_to_upper(raw_currency))
+    if cur.length == 0 {
+        return Result::Err("unsupported_currency: empty")
+    }
     let rates = map_new()
+        |> map_set("EUR", "1.0")
         |> map_set("USD", "1.08")
         |> map_set("GBP", "0.85")
         |> map_set("JPY", "162.5")
@@ -34,30 +40,52 @@ fn tasa_desde_eur(currency: String) -> String {
         |> map_set("INR", "90.50")
         |> map_set("CHF", "0.94")
         |> map_set("CNY", "7.85")
-    return map_get_or(rates, currency, "1.0")
+    let rate = map_get_or(rates, cur, "")
+    if rate.length == 0 {
+        return Result::Err("unsupported_currency: " + raw_currency)
+    }
+    return Result::Ok(rate)
 }
 
-/// Builds the catalog of live MCP tools exposed at `POST /mcp`.
+/// Shared REST + MCP exact ISO 4217 FX quotation helper with unambiguous source/target amounts & currencies.
+fn cotizar_mascota_try(pid: String, base_minor: Int, raw_currency: String, loc_tag: String) -> Result[PetQuote, String] {
+    let cur = str_trim(str_to_upper(raw_currency))
+    let rate = tasa_desde_eur_try(cur)?
+    let base_eur = money_from_minor(base_minor, "EUR")
+    let converted = money_convert(base_eur, rate, cur)
+    let formatted = money_format(loc_tag, converted, "symbol")
+    return Result::Ok(PetQuote {
+        id: pid,
+        source_amount_minor: base_minor,
+        source_currency: "EUR",
+        amount_minor: money_minor(converted),
+        target_currency: money_currency(converted),
+        formatted: formatted,
+        locale: loc_tag
+    })
+}
+
+/// Builds the catalog of live MCP tools exposed at `POST /mcp` (100% parity with dispatcher behavior).
 fn petshop_mcp_tools() -> List[McpTool] {
     return [
         McpTool {
             name: "petshop_list_catalog",
-            description: "Lists companion animals from the MongoDB CQRS read view, optionally filtered by category.",
-            input_schema_json: "{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\",\"description\":\"all|cat|dog|bird|rabbit|other\"}}}"
+            description: "Lists companion animals from the MongoDB CQRS read view, optionally filtered at the query layer by category (all|cat|dog|bird|rabbit|other).",
+            input_schema_json: "{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\",\"enum\":[\"all\",\"cat\",\"dog\",\"bird\",\"rabbit\",\"other\"],\"description\":\"Optional category filter executed at the MongoDB query layer.\"}}}"
         },
         McpTool {
             name: "petshop_get_pet",
             description: "Fetches a single pet profile and photo metadata by id from the CQRS read view.",
-            input_schema_json: "{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"}}}"
+            input_schema_json: "{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1}}}"
         },
         McpTool {
             name: "petshop_quote_currency",
-            description: "Computes an exact integer ISO 4217 multi-currency quote for a pet without Float drift.",
-            input_schema_json: "{\"type\":\"object\",\"required\":[\"id\",\"currency\"],\"properties\":{\"id\":{\"type\":\"string\"},\"currency\":{\"type\":\"string\"}}}"
+            description: "Computes an exact integer ISO 4217 multi-currency quote for a pet with explicit source and target minor units/currencies (rejects unsupported currencies).",
+            input_schema_json: "{\"type\":\"object\",\"required\":[\"id\",\"currency\"],\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1},\"currency\":{\"type\":\"string\",\"enum\":[\"EUR\",\"USD\",\"GBP\",\"JPY\",\"MXN\",\"BRL\",\"INR\",\"CHF\",\"CNY\"]}}}"
         },
         McpTool {
             name: "petshop_system_status",
-            description: "Returns live CQRS sync counts (PostgreSQL vs MongoDB), outbox backlog, and FsCap photo totals.",
+            description: "Returns public-safe service readiness (status, version, stage, postgres/mongodb reachability). Privileged operational counts require ADMIN JWT on GET /admin/stats.",
             input_schema_json: "{\"type\":\"object\",\"properties\":{}}"
         }
     ]
@@ -78,7 +106,15 @@ fn dispatch_petshop_mcp(
     }
     let handler = (tool_name: String, args_json: String) => {
         if tool_name == "petshop_list_catalog" {
-            return match vista_qry.listar_catalogo() {
+            let raw_cat = if json_has_key(args_json, "category") { json_get_str(args_json, "category") } else { "all" }
+            let cat = match validar_categoria_filtro(raw_cat) {
+                Result::Ok(c) => c,
+                Result::Err(err_msg) => {
+                    let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "invalid_args"), 1)
+                    return Result::Err(err_msg)
+                }
+            }
+            return match vista_qry.listar_por_categoria(cat) {
                 Result::Ok(raw) => {
                     let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
                     Result::Ok(raw)
@@ -92,8 +128,8 @@ fn dispatch_petshop_mcp(
         if tool_name == "petshop_get_pet" {
             let pid = if json_has_key(args_json, "id") { json_get_str(args_json, "id") } else { "" }
             if pid.length == 0 {
-                let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "not_found"), 1)
-                return Result::Err("pet_not_found: " + pid)
+                let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "invalid_args"), 1)
+                return Result::Err("invalid_argument: id is required")
             }
             return match vista_qry.obtener_por_id(pid) {
                 Result::Ok(opt_doc) => match opt_doc {
@@ -114,10 +150,17 @@ fn dispatch_petshop_mcp(
         }
         if tool_name == "petshop_quote_currency" {
             let pid = if json_has_key(args_json, "id") { json_get_str(args_json, "id") } else { "" }
-            let cur = if json_has_key(args_json, "currency") { json_get_str(args_json, "currency") } else { "EUR" }
+            let cur = if json_has_key(args_json, "currency") { json_get_str(args_json, "currency") } else { "" }
             if pid.length == 0 {
-                let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "not_found"), 1)
-                return Result::Err("pet_not_found: " + pid)
+                let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "invalid_args"), 1)
+                return Result::Err("invalid_argument: id is required")
+            }
+            match tasa_desde_eur_try(cur) {
+                Result::Ok(_) => {},
+                Result::Err(err_msg) => {
+                    let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "invalid_args"), 1)
+                    return Result::Err(err_msg)
+                }
             }
             let doc_raw = match vista_qry.obtener_por_id(pid) {
                 Result::Ok(opt_doc) => match opt_doc {
@@ -135,18 +178,17 @@ fn dispatch_petshop_mcp(
             match json_parse(doc_raw) {
                 JsonParseResult::JsonOk(pdoc) => {
                     let base_minor = jdoc_int(pdoc, "price_cents")
-                    let base_eur = money_from_minor(base_minor, "EUR")
-                    let converted = money_convert(base_eur, tasa_desde_eur(cur), cur)
-                    let formatted = money_format("en", converted, "symbol")
-                    let _ = metric_inc_labeled("petshop_fx_quotes_total", obs_labels1("currency", money_currency(converted)), 1)
-                    let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
-                    return Result::Ok(json_encode(PetQuote {
-                        id: pid,
-                        price_cents: base_minor,
-                        currency: money_currency(converted),
-                        formatted: formatted,
-                        locale: "en"
-                    }))
+                    return match cotizar_mascota_try(pid, base_minor, cur, "en") {
+                        Result::Ok(quote) => {
+                            let _ = metric_inc_labeled("petshop_fx_quotes_total", obs_labels1("currency", quote.target_currency), 1)
+                            let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
+                            Result::Ok(json_encode(quote))
+                        },
+                        Result::Err(err_msg) => {
+                            let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "invalid_args"), 1)
+                            Result::Err(err_msg)
+                        }
+                    }
                 },
                 JsonParseResult::JsonInvalid(_) => {
                     return Result::Err("corrupt_pet_document")
@@ -154,43 +196,16 @@ fn dispatch_petshop_mcp(
             }
         }
         if tool_name == "petshop_system_status" {
-            let pg_cnt = match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets") {
-                Result::Ok(n) => n,
-                Result::Err(err) => { return Result::Err(driver_error_code(err)) }
-            }
-            let ob_cnt = match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status != 'DLQ'") {
-                Result::Ok(n) => n,
-                Result::Err(err) => { return Result::Err(driver_error_code(err)) }
-            }
-            let dlq_cnt = match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_dlq") {
-                Result::Ok(n) => n,
-                Result::Err(err) => { return Result::Err(driver_error_code(err)) }
-            }
-            let ph_cnt = match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets WHERE photo_bytes > 0") {
-                Result::Ok(n) => n,
-                Result::Err(err) => { return Result::Err(driver_error_code(err)) }
-            }
-            let ph_bytes = match pg_count_try(repo_cmd.pg, "SELECT COALESCE(SUM(photo_bytes), 0) AS cnt FROM pets") {
-                Result::Ok(n) => n,
-                Result::Err(err) => { return Result::Err(driver_error_code(err)) }
-            }
-            let mraw = match vista_qry.listar_catalogo() {
-                Result::Ok(raw) => raw,
-                Result::Err(err) => { return Result::Err(driver_error_code(err)) }
-            }
-            let mcnt = match json_parse(mraw) {
-                JsonParseResult::JsonOk(md) => jdoc_len(md),
-                JsonParseResult::JsonInvalid(_) => 0
-            }
+            let pg_ok = pg_check_ready(repo_cmd.pg)
+            let mg_ok = mongo_check_ready(vista_qry.mongo)
+            let status_txt = if pg_ok and mg_ok { "ready" } else { "degraded" }
             let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
-            return Result::Ok(json_encode(AdminStats {
-                pets_pg: pg_cnt,
-                pets_view: mcnt,
-                outbox_pending: ob_cnt,
-                outbox_dlq: dlq_cnt,
-                photos_stored: ph_cnt,
-                photos_bytes: ph_bytes,
-                stage: stage
+            return Result::Ok(json_encode(PublicSystemStatus {
+                status: status_txt,
+                version: "0.10.0-beta.3",
+                stage: stage,
+                postgres: if pg_ok { "up" } else { "down" },
+                mongodb: if mg_ok { "up" } else { "down" }
             }))
         }
         let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "unknown"), 1)

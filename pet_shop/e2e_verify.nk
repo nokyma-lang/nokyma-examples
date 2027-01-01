@@ -70,15 +70,17 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap) -> String {
             return "ERR_MONGO"
         }
     }
-    match init_pg_schema(pg) {
+    // Fase 67 (`#39`): E2E exige que las migraciones SQL versionadas estén aplicadas (cero DDL ad-hoc)
+    match verify_pg_schema(pg) {
         Result::Ok(_) => {},
-        Result::Err(err) => {
-            assert(false, "E2E schema init failed: " + driver_error_code(err))
+        Result::Err(diag) => {
+            assert(false, "E2E schema verify failed: " + diag)
             return "ERR_SCHEMA"
         }
     }
 
     // Limpiar estado previo para ejecución determinista e idempotente
+    let _ = pg_exec_try(pg, "DELETE FROM photo_blob_gc", [])
     let _ = pg_exec_try(pg, "DELETE FROM outbox_dlq", [])
     let _ = pg_exec_try(pg, "DELETE FROM outbox_events", [])
     let _ = pg_exec_try(pg, "DELETE FROM pets", [])
@@ -97,7 +99,7 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap) -> String {
     sync {
         spawn loop_servidor_e2e(srv, pg, mongo, fs_photos, fs_i18n, secreto, clk)
 
-        // 1. Liveness (/health), Readiness (/ready), /metrics Prometheus v3, /mcp tools/list y lectura anónima pública (200)
+        // 1. Liveness (/health), Readiness (/ready), /metrics O(1) Prometheus v3, /mcp tools/list y lectura anónima pública (200)
         let r_health = http_get(net, base_url + "/health") |> extraer_http
         let r_ready = http_get(net, base_url + "/ready") |> extraer_http
         assert(str_starts_with(r_ready, "200:") and str_contains(r_ready, "\"ready\":true"), "GET /ready must report PG+Mongo ready")
@@ -105,8 +107,13 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap) -> String {
         assert(str_starts_with(r_metrics, "200:") and str_contains(r_metrics, "# TYPE petshop_"), "GET /metrics must return Prometheus v3 families")
         let r_mcp = http_post_json(net, base_url + "/mcp", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", "") |> extraer_http
         assert(str_starts_with(r_mcp, "200:") and str_contains(r_mcp, "petshop_list_catalog"), "POST /mcp tools/list must expose petshop tools")
+        // Fase 70 (`#42`): petshop_system_status público expone solo salud segura (no conteos internos privilegiados)
+        let r_mcp_status = http_post_json(net, base_url + "/mcp", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"petshop_system_status\",\"arguments\":{}}}", "") |> extraer_http
+        assert(str_starts_with(r_mcp_status, "200:") and str_contains(r_mcp_status, "ready") and not str_contains(r_mcp_status, "photos_bytes"), "public MCP system status must only expose safe readiness fields")
         let r_anon_list = http_get(net, base_url + "/pets") |> extraer_http
         assert(str_starts_with(r_anon_list, "200:"), "Anonymous GET /pets must return 200")
+        let r_bad_cat = http_get(net, base_url + "/pets?category=dragon") |> extraer_http
+        assert(str_starts_with(r_bad_cat, "400:"), "Invalid category filter must return 400")
 
         // 1b. Anónimo: /admin/stats y POST /pets sin token o con token falso -> 401
         let r_stats_unauth = http_get(net, base_url + "/admin/stats") |> extraer_http
@@ -129,29 +136,48 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap) -> String {
         let r_create = http_post_json(net, base_url + "/pets", "{\"id\":\"pet-luna\",\"name\":\"Luna\",\"category\":\"cat\",\"price_cents\":12050,\"status\":\"available\"}", jwt_admin) |> extraer_http
         assert(str_starts_with(r_create, "201:"), "POST /pets with ADMIN JWT must succeed")
 
-        // 4b. Magic-byte sniffing: SVG disfrazado -> 415 Unsupported Media Type; PNG real -> 200
+        // 4b. Fase 69 (`#41`): Magic-byte sniffing (SVG -> 415), subida content-addressed PNG -> 200 + GC de huérfanos
         let svg_b64 = base64_encode("<svg onload=alert(1)></svg>")
         let r_svg = http_post_json(net, base_url + "/pets/pet-luna/photo", "{\"data_base64\":\"" + svg_b64 + "\"}", jwt_admin) |> extraer_http
         assert(str_starts_with(r_svg, "415:"), "SVG payload must be rejected with 415")
         let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
         let r_png = http_post_json(net, base_url + "/pets/pet-luna/photo", "{\"data_base64\":\"" + png_b64 + "\"}", jwt_admin) |> extraer_http
         assert(str_starts_with(r_png, "200:"), "Valid 1x1 PNG must succeed")
+        // Dejar un archivo huérfano y confirmar que POST /admin/photos/reconcile lo borra sin tocar la foto activa
+        let _ = fs_write_base64_try(fs_photos, "orphan_stale_blob.png", png_b64)
+        let r_reconcile = http_post_json(net, base_url + "/admin/photos/reconcile", "{}", jwt_admin) |> extraer_http
+        assert(str_starts_with(r_reconcile, "200:") and str_contains(r_reconcile, "\"deleted_blobs\":1"), "POST /admin/photos/reconcile must delete orphan blob")
+        let r_photo_get = http_get(net, base_url + "/pets/pet-luna/photo") |> extraer_http
+        assert(str_starts_with(r_photo_get, "200:"), "Active content-addressed photo must remain readable after GC")
 
         // 5. Antes del Outbox Relay, MongoDB aún no tiene la proyección CQRS -> 404
         let r_before_flush = http_get(net, base_url + "/pets/pet-luna") |> extraer_http
 
-        // 6. Disparamos Outbox Relay (POST /outbox/flush con ADMIN JWT) -> proyecta a MongoDB `pets_view`
+        // 5b. Fase 68 (`#40`): Simular un worker caído con lease caducado (`PROCESSING`, `lease_until_ms = 1`) y verificar recuperación automática
+        let _ = pg_exec_try(pg, "UPDATE outbox_events SET status = 'PROCESSING', lease_owner = 'crashed-worker', lease_until_ms = 1 WHERE aggregate_id = 'pet-luna' AND published = FALSE", [])
+
+        // 6. Disparamos Outbox Relay (POST /outbox/flush con ADMIN JWT) -> recupera lease caducado y proyecta a MongoDB `pets_view`
         let r_flush_1 = http_post_json(net, base_url + "/outbox/flush", "{}", jwt_admin) |> extraer_http
+        // Drenar segundo evento de pet-luna (subida de foto) respetando orden causal estricto por agregado
+        let _ = http_post_json(net, base_url + "/outbox/flush", "{}", jwt_admin) |> extraer_http
 
-        // 6b. /admin/stats con ADMIN JWT -> 200
+        // 6b. /admin/stats con ADMIN JWT -> 200 (incluye métricas de leases y processing)
         let r_stats_admin = http_request(net, "GET", base_url + "/admin/stats", "", jwt_admin) |> extraer_http
-        assert(str_starts_with(r_stats_admin, "200:"), "GET /admin/stats with ADMIN JWT must return 200")
+        assert(str_starts_with(r_stats_admin, "200:") and str_contains(r_stats_admin, "\"outbox_expired_leases\":0"), "GET /admin/stats with ADMIN JWT must return 200 and lease metrics")
 
-        // 7. Perfil USER JWT: lectura y cotización (200), escritura y /admin/stats (403 Forbidden)
+        // 7. Perfil USER JWT + Fase 70 (`#42`): filtrado por categoría en MongoDB, cotización inequívoca y rechazo de moneda inválida
         let r_user_read = http_request(net, "GET", base_url + "/pets/pet-luna", "", jwt_user) |> extraer_http
         assert(str_starts_with(r_user_read, "200:"), "GET /pets/pet-luna with USER JWT must return 200")
+        let r_cat_match = http_get(net, base_url + "/pets?category=cat") |> extraer_http
+        assert(str_starts_with(r_cat_match, "200:") and str_contains(r_cat_match, "pet-luna"), "GET /pets?category=cat must include pet-luna")
+        let r_cat_empty = http_get(net, base_url + "/pets?category=dog") |> extraer_http
+        assert(str_starts_with(r_cat_empty, "200:") and not str_contains(r_cat_empty, "pet-luna"), "GET /pets?category=dog must exclude cat pet-luna")
+        let r_mcp_cat = http_post_json(net, base_url + "/mcp", "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"petshop_list_catalog\",\"arguments\":{\"category\":\"dog\"}}}", "") |> extraer_http
+        assert(str_starts_with(r_mcp_cat, "200:") and not str_contains(r_mcp_cat, "pet-luna"), "MCP petshop_list_catalog(category=dog) must filter at query layer")
         let r_user_quote = http_request(net, "GET", base_url + "/pets/pet-luna/quote?currency=USD", "", jwt_user) |> extraer_http
-        assert(str_starts_with(r_user_quote, "200:"), "GET /pets/pet-luna/quote with USER JWT must return 200")
+        assert(str_starts_with(r_user_quote, "200:") and str_contains(r_user_quote, "\"source_amount_minor\":12050") and str_contains(r_user_quote, "\"source_currency\":\"EUR\"") and str_contains(r_user_quote, "\"amount_minor\":13014") and str_contains(r_user_quote, "\"target_currency\":\"USD\""), "GET /pets/pet-luna/quote must return unambiguous source and target amounts/currencies")
+        let r_bad_cur = http_request(net, "GET", base_url + "/pets/pet-luna/quote?currency=ZZZ", "", jwt_user) |> extraer_http
+        assert(str_starts_with(r_bad_cur, "400:"), "Unsupported currency ZZZ must return 400")
         let r_user_write = http_post_json(net, base_url + "/pets", "{\"id\":\"pet-nope\",\"name\":\"Nope\",\"category\":\"dog\",\"price_cents\":5000}", jwt_user) |> extraer_http
         assert(str_starts_with(r_user_write, "403:"), "POST /pets with USER JWT must return 403")
         let r_user_stats = http_request(net, "GET", base_url + "/admin/stats", "", jwt_user) |> extraer_http
@@ -162,7 +188,7 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap) -> String {
         let r_flush_2 = http_post_json(net, base_url + "/outbox/flush", "{}", jwt_admin) |> extraer_http
         let r_list = http_get(net, base_url + "/pets") |> extraer_http
 
-        // 9. DELETE (DELETE /pets/pet-luna con ADMIN JWT) + Outbox Flush + READ 404 en MongoDB
+        // 9. DELETE (DELETE /pets/pet-luna con ADMIN JWT) + Outbox Flush + READ 404 en MongoDB + foto limpiada post-commit
         let r_delete = http_delete(net, base_url + "/pets/pet-luna", jwt_admin) |> extraer_http
         let r_flush_3 = http_post_json(net, base_url + "/outbox/flush", "{}", jwt_admin) |> extraer_http
         let r_after_del = http_get(net, base_url + "/pets/pet-luna") |> extraer_http

@@ -99,7 +99,27 @@ jobs:
           fi
           echo "OK: prod stage rejected missing/default/placeholder secrets"
 
-      - name: Run PetShop CQRS End-to-End verification (MongoDB authentication required)
+      - name: Run versioned SQL migrations & verify tamper-evident checksums (Phase 67)
+        env:
+          PG_ENDPOINT: "127.0.0.1:5432"
+          PG_USER: nokyma
+          PG_PASS: nokyma_secret_pg_password
+          PG_DB: petshop
+        run: |
+          nokymac migrate up --json pet_shop/migrations
+          nokymac migrate status --json pet_shop/migrations
+          nokymac migrate verify --json pet_shop/migrations
+          # Drift regression check: mutating an applied migration MUST fail verification
+          rm -rf /tmp/petshop_mig_drift && cp -r pet_shop/migrations /tmp/petshop_mig_drift
+          echo "-- simulated drift" >> /tmp/petshop_mig_drift/001_petshop_schema.sql
+          if nokymac migrate verify /tmp/petshop_mig_drift; then
+            echo "ERROR: migrate verify accepted drifted migration!"
+            exit 1
+          fi
+          rm -rf /tmp/petshop_mig_drift
+          echo "OK: versioned SQL migrations applied, verified, and drift-checked"
+
+      - name: Run PetShop CQRS End-to-End verification (Migrations, Outbox Leases, Photo Saga & MCP Contracts)
         env:
           PG_ENDPOINT: "127.0.0.1:5432"
           MONGO_ENDPOINT: "127.0.0.1:27017"

@@ -28,6 +28,22 @@ services:
       timeout: 3s
       retries: 15
 
+  petshop-migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nokyma-examples-petshop-migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PG_ENDPOINT: postgres:5432
+      PG_USER: ${PG_USER:-nokyma}
+      PG_DB: ${PG_DB:-petshop}
+      PG_PASS: ${PG_PASS:?Set PG_PASS in .env before starting}
+    entrypoint: ["sh", "-c"]
+    command: ["nokymac migrate up /app/pet_shop/migrations && nokymac migrate verify /app/pet_shop/migrations"]
+
   petshop-api:
     build:
       context: .
@@ -35,6 +51,8 @@ services:
     container_name: nokyma-examples-petshop-api
     restart: on-failure:5
     depends_on:
+      petshop-migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       mongodb:
@@ -60,7 +78,7 @@ services:
     expose:
       - "8080"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/ready >/dev/null || exit 1"]
       interval: 5s
       timeout: 3s
       retries: 15

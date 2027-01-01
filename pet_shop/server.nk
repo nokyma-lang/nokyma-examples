@@ -9,6 +9,7 @@ fn seed_one_pet(
     repo_cmd: RepoPostgresOutbox,
     fs_seed: FsCap,
     fs_photos: FsCap,
+    clk: ClockCap,
     id: String,
     name: String,
     category: String,
@@ -19,23 +20,45 @@ fn seed_one_pet(
     description: String,
     seed_file: String
 ) {
-    let mut photo_url = ""
-    let mut photo_mime = ""
-    let mut photo_bytes = 0
+    let pet = Mascota {
+        id: id,
+        name: name,
+        category: category,
+        breed: breed,
+        age_months: age_months,
+        price_cents: price_cents,
+        status: status,
+        description: description,
+        photo_url: "",
+        photo_mime: "",
+        photo_bytes: 0
+    }
+    match json_parse(json_encode(pet)) {
+        JsonParseResult::JsonOk(doc) => {
+            let _ = repo_cmd.registrar_mascota(id, doc)
+        },
+        JsonParseResult::JsonInvalid(_) => {}
+    }
 
-    if fs_exists(fs_seed, seed_file) {
+    let seed_present = match fs_exists_try(fs_seed, seed_file) {
+        Result::Ok(b) => b,
+        Result::Err(_) => false
+    }
+    if seed_present {
         match fs_read_base64_try(fs_seed, seed_file) {
             Result::Ok(b64) => {
                 match base64_image_mime(b64) {
                     Option::Some(mime) => {
                         let ext = ext_for_mime(mime)
-                        if ext.length > 0 {
-                            let dest = "{id}.{ext}"
+                        let digest = match base64_sha256(b64) {
+                            Result::Ok(h) => h,
+                            Result::Err(_) => ""
+                        }
+                        if ext.length > 0 and digest.length >= 16 {
+                            let dest = "{id}_" + str_slice(digest, 0, 16) + ".{ext}"
                             match fs_write_base64_try(fs_photos, dest, b64) {
                                 Result::Ok(n) => {
-                                    photo_url = "/pets/{id}/photo"
-                                    photo_mime = mime
-                                    photo_bytes = n
+                                    let _ = actualizar_foto_en_pg(repo_cmd.pg, clk, id, "/pets/{id}/photo", mime, n, digest, dest)
                                 },
                                 Result::Err(_) => {}
                             }
@@ -46,26 +69,6 @@ fn seed_one_pet(
             },
             Result::Err(_) => {}
         }
-    }
-
-    let pet = Mascota {
-        id: id,
-        name: name,
-        category: category,
-        breed: breed,
-        age_months: age_months,
-        price_cents: price_cents,
-        status: status,
-        description: description,
-        photo_url: photo_url,
-        photo_mime: photo_mime,
-        photo_bytes: photo_bytes
-    }
-    match json_parse(json_encode(pet)) {
-        JsonParseResult::JsonOk(doc) => {
-            let _ = repo_cmd.registrar_mascota(id, doc)
-        },
-        JsonParseResult::JsonInvalid(_) => {}
     }
 }
 
@@ -88,12 +91,12 @@ fn seed_demo_pets_if_empty(
     if existing > 0 {
         return 0
     }
-    seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-luna", "Luna", "cat", "British Shorthair", 14, 9500, "available", "Calm, affectionate indoor cat who loves sunny windowsills.", "luna.jpg")
-    seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-max", "Max", "dog", "Golden Retriever", 18, 14500, "available", "Friendly, vaccinated retriever puppy trained on basic commands.", "max.jpg")
-    seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-kiwi", "Kiwi", "bird", "Green-Cheek Conure", 10, 6800, "available", "Playful hand-raised parrot with a gentle temperament.", "kiwi.webp")
-    seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-coco", "Coco", "rabbit", "Holland Lop", 8, 5200, "reserved", "Curious dwarf lop bunny accustomed to gentle handling.", "coco.webp")
-    seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-bella", "Bella", "dog", "Border Collie", 24, 16000, "available", "Energetic, intelligent herding dog ready for active families.", "bella.jpg")
-    seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-mochi", "Mochi", "cat", "Scottish Fold", 12, 11000, "available", "Sweet-natured fold-ear kitten with plush cream coat.", "mochi.png")
+    seed_one_pet(repo_cmd, fs_seed, fs_photos, clk, "pet-luna", "Luna", "cat", "British Shorthair", 14, 9500, "available", "Calm, affectionate indoor cat who loves sunny windowsills.", "luna.jpg")
+    seed_one_pet(repo_cmd, fs_seed, fs_photos, clk, "pet-max", "Max", "dog", "Golden Retriever", 18, 14500, "available", "Friendly, vaccinated retriever puppy trained on basic commands.", "max.jpg")
+    seed_one_pet(repo_cmd, fs_seed, fs_photos, clk, "pet-kiwi", "Kiwi", "bird", "Green-Cheek Conure", 10, 6800, "available", "Playful hand-raised parrot with a gentle temperament.", "kiwi.webp")
+    seed_one_pet(repo_cmd, fs_seed, fs_photos, clk, "pet-coco", "Coco", "rabbit", "Holland Lop", 8, 5200, "reserved", "Curious dwarf lop bunny accustomed to gentle handling.", "coco.webp")
+    seed_one_pet(repo_cmd, fs_seed, fs_photos, clk, "pet-bella", "Bella", "dog", "Border Collie", 24, 16000, "available", "Energetic, intelligent herding dog ready for active families.", "bella.jpg")
+    seed_one_pet(repo_cmd, fs_seed, fs_photos, clk, "pet-mochi", "Mochi", "cat", "Scottish Fold", 12, 11000, "available", "Sweet-natured fold-ear kitten with plush cream coat.", "mochi.png")
     return procesar_outbox_batch_sized(repo_cmd.pg, mongo, clk, batch_size)
 }
 
@@ -173,12 +176,13 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap, clk: ClockCap, rng: 
             return "STARTUP_ERR:" + code
         }
     }
-    match init_pg_schema(pg) {
+    // Fase 67 (`#39`): verificar migraciones versionadas aplicadas; nunca crear tablas ad-hoc en arranque
+    match verify_pg_schema(pg) {
         Result::Ok(_) => {},
-        Result::Err(err) => {
-            let code = driver_error_code(err)
-            print("[PetShop FATAL startup] PostgreSQL schema init failed: {code}")
-            return "STARTUP_ERR:" + code
+        Result::Err(diag) => {
+            print("[PetShop FATAL startup] {diag}")
+            assert(false, diag)
+            return "STARTUP_ERR:schema_not_migrated"
         }
     }
 
@@ -186,7 +190,8 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap, clk: ClockCap, rng: 
     let vista_qry = VistaMongoPets { mongo: mongo }
     let seeded = seed_demo_pets_if_empty(repo_cmd, mongo, fs_seed, fs_photos, clk, stage, batch_size)
     let recuperados = procesar_outbox_batch_sized(pg, mongo, clk, batch_size)
-    refrescar_gauges_prometheus(repo_cmd, vista_qry)
+    let _ = reconciliar_fotos_huerfanas(pg, fs_photos, clk, 0)
+    refrescar_gauges_prometheus(repo_cmd, clk)
 
     let traces_kv = kv_open()
     let srv = http_listen(net, bind_addr)

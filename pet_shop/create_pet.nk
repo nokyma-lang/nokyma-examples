@@ -13,26 +13,28 @@ fn pg_check_ready(pg: PgCap) -> Bool {
     }
 }
 
-/// Inicializa de forma idempotente las tablas `pets`, `outbox_events` y `outbox_dlq` usando `pg_exec_try`.
-/// Nota: En Fase 67 (`#39`) este bootstrap será sustituido por migraciones SQL versionadas como única fuente de verdad.
-fn init_pg_schema(pg: PgCap) -> Result[Bool, DriverError] {
-    let sql_pets = "CREATE TABLE IF NOT EXISTS pets (id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, breed TEXT NOT NULL DEFAULT '', age_months INTEGER NOT NULL DEFAULT 0, price_cents BIGINT NOT NULL, status TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', photo_url TEXT NOT NULL DEFAULT '', photo_mime TEXT NOT NULL DEFAULT '', photo_bytes INTEGER NOT NULL DEFAULT 0)"
-    let _ = pg_exec_try(pg, sql_pets, [])?
-    let _ = pg_exec_try(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS breed TEXT NOT NULL DEFAULT ''", [])?
-    let _ = pg_exec_try(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS age_months INTEGER NOT NULL DEFAULT 0", [])?
-    let _ = pg_exec_try(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''", [])?
-    let _ = pg_exec_try(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS photo_url TEXT NOT NULL DEFAULT ''", [])?
-    let _ = pg_exec_try(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS photo_mime TEXT NOT NULL DEFAULT ''", [])?
-    let _ = pg_exec_try(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS photo_bytes INTEGER NOT NULL DEFAULT 0", [])?
-
-    let sql_outbox = "CREATE TABLE IF NOT EXISTS outbox_events (id SERIAL PRIMARY KEY, event_type TEXT NOT NULL, aggregate_id TEXT NOT NULL, payload_json TEXT NOT NULL, published BOOLEAN NOT NULL DEFAULT FALSE, status TEXT NOT NULL DEFAULT 'PENDING', retry_count INTEGER NOT NULL DEFAULT 0)"
-    let _ = pg_exec_try(pg, sql_outbox, [])?
-    let _ = pg_exec_try(pg, "ALTER TABLE outbox_events ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'PENDING'", [])?
-    let _ = pg_exec_try(pg, "ALTER TABLE outbox_events ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0", [])?
-
-    let sql_dlq = "CREATE TABLE IF NOT EXISTS outbox_dlq (id SERIAL PRIMARY KEY, outbox_event_id INTEGER NOT NULL, event_type TEXT NOT NULL, aggregate_id TEXT NOT NULL, payload_json TEXT NOT NULL, reason TEXT NOT NULL)"
-    let _ = pg_exec_try(pg, sql_dlq, [])?
-    return Result::Ok(true)
+/// Verifica que el esquema PostgreSQL haya sido aplicado mediante `nokymac migrate up pet_shop/migrations`.
+/// Fase 67 (`#39`): Las migraciones SQL versionadas son la ÚNICA fuente de verdad (cero DDL ad-hoc en código).
+fn verify_pg_schema(pg: PgCap) -> Result[String, String] {
+    let required_version = "002_outbox_leases_and_photo_blobs.sql"
+    let rows = match pg_query_doc_try(
+        pg,
+        "SELECT version FROM nokyma_schema_migrations WHERE version = $1",
+        [required_version]
+    ) {
+        Result::Ok(d) => d,
+        Result::Err(err) => {
+            return Result::Err(
+                "Schema verification failed (" + driver_error_code(err) + "): run 'nokymac migrate up pet_shop/migrations && nokymac migrate verify pet_shop/migrations'"
+            )
+        }
+    }
+    if jdoc_len(rows) == 0 {
+        return Result::Err(
+            "Pending PostgreSQL migrations: required '" + required_version + "' is not applied. Run 'nokymac migrate up pet_shop/migrations'"
+        )
+    }
+    return Result::Ok(required_version)
 }
 
 fn construir_mascota_desde_fila(borrow row: JsonDoc) -> Mascota {
@@ -55,21 +57,27 @@ fn cmd_from_driver_err(err: DriverError) -> CmdResult {
     return CmdResult::CmdErr(driver_error_http_status(err), ApiError { error: driver_error_code(err) })
 }
 
-/// Actualiza los metadatos de foto (`photo_url`, `photo_mime`, `photo_bytes`) en PG + Outbox dentro de `unique PgTx`.
+/// Actualiza los metadatos de foto content-addressed (`photo_url`, `photo_mime`, `photo_bytes`, `photo_sha256`,
+/// `photo_filename`) en PG + Outbox dentro de `unique PgTx`, programando el blob anterior en `photo_blob_gc`
+/// únicamente si la transacción hace commit (Fase 69 `#41`).
 fn actualizar_foto_en_pg(
     pg: PgCap,
+    clk: ClockCap,
     id: String,
     photo_url: String,
     photo_mime: String,
-    photo_bytes: Int
+    photo_bytes: Int,
+    photo_sha256: String,
+    photo_filename: String
 ) -> CmdResult {
+    let now_ms = clock_now_ms(clk)
     let mut tx = match pg_begin_try(pg) {
         Result::Ok(t) => t,
         Result::Err(err) => { return cmd_from_driver_err(err) }
     }
     let existe_doc = match pg_tx_query_doc_try(
         tx,
-        "SELECT id, name, category, breed, age_months, price_cents, status, description, photo_url, photo_mime, photo_bytes FROM pets WHERE id = $1",
+        "SELECT id, name, category, breed, age_months, price_cents, status, description, photo_url, photo_mime, photo_bytes, photo_filename FROM pets WHERE id = $1",
         [id]
     ) {
         Result::Ok(d) => d,
@@ -78,15 +86,29 @@ fn actualizar_foto_en_pg(
     if jdoc_len(existe_doc) == 0 {
         return CmdResult::CmdErr(404, ApiError { error: "pet_not_found" })
     }
+    let row = jdoc_at(existe_doc, 0)
+    let old_filename = jdoc_str_or(row, "photo_filename", "")
+
     match pg_tx_exec_try(
         tx,
-        "UPDATE pets SET photo_url = $2, photo_mime = $3, photo_bytes = CAST($4 AS INTEGER) WHERE id = $1",
-        [id, photo_url, photo_mime, to_string(photo_bytes)]
+        "UPDATE pets SET photo_url = $2, photo_mime = $3, photo_bytes = CAST($4 AS INTEGER), photo_sha256 = $5, photo_filename = $6 WHERE id = $1",
+        [id, photo_url, photo_mime, to_string(photo_bytes), photo_sha256, photo_filename]
     ) {
         Result::Ok(_) => {},
         Result::Err(err) => { return cmd_from_driver_err(err) }
     }
-    let row = jdoc_at(existe_doc, 0)
+
+    if old_filename.length > 0 and old_filename != photo_filename {
+        match pg_tx_exec_try(
+            tx,
+            "INSERT INTO photo_blob_gc (filename, pet_id, scheduled_at_ms, delete_after_ms, deleted) VALUES ($1, $2, CAST($3 AS BIGINT), CAST($3 AS BIGINT), FALSE) ON CONFLICT (filename) DO UPDATE SET pet_id = EXCLUDED.pet_id, scheduled_at_ms = EXCLUDED.scheduled_at_ms, delete_after_ms = EXCLUDED.delete_after_ms, deleted = FALSE",
+            [old_filename, id, to_string(now_ms)]
+        ) {
+            Result::Ok(_) => {},
+            Result::Err(err) => { return cmd_from_driver_err(err) }
+        }
+    }
+
     let entidad = Mascota {
         id: id,
         name: jdoc_str_or(row, "name", ""),
@@ -110,6 +132,75 @@ fn actualizar_foto_en_pg(
         Result::Ok(_) => CmdResult::CmdOk(200, entidad),
         Result::Err(err) => cmd_from_driver_err(err)
     }
+}
+
+/// Reconcilia y elimina blobs de fotos vencidos en `photo_blob_gc` y archivos huérfanos no referenciados por `pets`.
+/// Nunca elimina un blob que siga referenciado en `pets.photo_filename` (Fase 69 `#41`).
+fn reconciliar_fotos_huerfanas(pg: PgCap, fs_photos: FsCap, clk: ClockCap, grace_ms: Int) -> Result[Int, DriverError] {
+    let now_ms = clock_now_ms(clk)
+    let cutoff_ms = now_ms - max(grace_ms, 0)
+    let mut deleted_count = 0
+
+    // 1. Drenar entradas vencidas en `photo_blob_gc` que NO sigan referenciadas por ninguna mascota
+    let due_doc = pg_query_doc_try(
+        pg,
+        "SELECT id, filename FROM photo_blob_gc WHERE deleted = FALSE AND delete_after_ms <= CAST($1 AS BIGINT) AND filename NOT IN (SELECT photo_filename FROM pets WHERE photo_filename != '') ORDER BY id ASC LIMIT 200",
+        [to_string(cutoff_ms)]
+    )?
+    let n_due = jdoc_len(due_doc)
+    for idx in 0..n_due {
+        let row = jdoc_at(due_doc, idx)
+        let gc_id = jdoc_int(row, "id")
+        let fname = jdoc_str_or(row, "filename", "")
+        if fname.length > 0 {
+            let exists = match fs_exists_try(fs_photos, fname) {
+                Result::Ok(e) => e,
+                Result::Err(_) => false
+            }
+            let removed_ok = if exists {
+                match fs_delete_try(fs_photos, fname) {
+                    Result::Ok(_) => true,
+                    Result::Err(_) => false
+                }
+            } else {
+                true
+            }
+            if removed_ok {
+                let _ = pg_exec_try(pg, "UPDATE photo_blob_gc SET deleted = TRUE WHERE id = CAST($1 AS INTEGER)", [to_string(gc_id)])
+                if exists {
+                    deleted_count = deleted_count + 1
+                }
+            }
+        }
+    }
+
+    // 2. Barrido defensivo de blobs en `fs_photos` no referenciados por ningún registro en `pets`
+    let refs_doc = pg_query_doc_try(pg, "SELECT photo_filename FROM pets WHERE photo_filename != ''", [])?
+    let mut active_refs: Map[String, String] = map_new()
+    let n_refs = jdoc_len(refs_doc)
+    for ridx in 0..n_refs {
+        let rfname = jdoc_str_or(jdoc_at(refs_doc, ridx), "photo_filename", "")
+        if rfname.length > 0 {
+            active_refs = map_set(active_refs, rfname, "1")
+        }
+    }
+    match fs_list_dir_try(fs_photos, ".") {
+        Result::Ok(entries) => {
+            let n_ent = entries.length
+            for eidx in 0..n_ent {
+                let entry = entries[eidx]
+                if (str_ends_with(entry, ".jpg") or str_ends_with(entry, ".png") or str_ends_with(entry, ".webp")) and map_get_or(active_refs, entry, "") != "1" {
+                    match fs_delete_try(fs_photos, entry) {
+                        Result::Ok(_) => { deleted_count = deleted_count + 1 },
+                        Result::Err(_) => {}
+                    }
+                }
+            }
+        },
+        Result::Err(_) => {}
+    }
+
+    return Result::Ok(deleted_count)
 }
 
 fn pg_registrar_mascota(pg: PgCap, id: String, borrow doc: JsonDoc) -> CmdResult {
@@ -272,17 +363,28 @@ fn pg_eliminar_mascota(pg: PgCap, id: String) -> CmdResult {
         Result::Err(err) => { return cmd_from_driver_err(err) }
     }
 
-    let existe_doc = match pg_tx_query_doc_try(tx, "SELECT id FROM pets WHERE id = $1", [id]) {
+    let existe_doc = match pg_tx_query_doc_try(tx, "SELECT id, photo_filename FROM pets WHERE id = $1", [id]) {
         Result::Ok(d) => d,
         Result::Err(err) => { return cmd_from_driver_err(err) }
     }
     if jdoc_len(existe_doc) == 0 {
         return CmdResult::CmdErr(404, ApiError { error: "pet_not_found" })
     }
+    let old_filename = jdoc_str_or(jdoc_at(existe_doc, 0), "photo_filename", "")
 
     match pg_tx_exec_try(tx, "DELETE FROM pets WHERE id = $1", [id]) {
         Result::Ok(_) => {},
         Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
+    if old_filename.length > 0 {
+        match pg_tx_exec_try(
+            tx,
+            "INSERT INTO photo_blob_gc (filename, pet_id, scheduled_at_ms, delete_after_ms, deleted) VALUES ($1, $2, 0, 0, FALSE) ON CONFLICT (filename) DO UPDATE SET pet_id = EXCLUDED.pet_id, delete_after_ms = 0, deleted = FALSE",
+            [old_filename, id]
+        ) {
+            Result::Ok(_) => {},
+            Result::Err(err) => { return cmd_from_driver_err(err) }
+        }
     }
     let del_info = DeletePetResult { deleted: true, id: id }
     let sql_outbox = "INSERT INTO outbox_events (event_type, aggregate_id, payload_json, published) VALUES ($1, $2, $3, FALSE)"

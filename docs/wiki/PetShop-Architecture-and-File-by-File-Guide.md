@@ -58,20 +58,22 @@ Every HTTP endpoint exposed to the Frontend SPA and external AI Agents is indexe
 | :--- | :--- | :--- | :--- |
 | `GET /health` | Public | `handlers.nk` | Process liveness probe (`version: "0.10.0-beta.3"`, `stage`) — never blocks on DBs |
 | `GET /ready` | Public | `handlers.nk` | Dependency readiness probe (`200` when PG + MongoDB ping OK via `*_try`, `503` otherwise) |
-| `GET /metrics` | Public | `handlers.nk` | Prometheus v3 counters, gauges & histograms (`PgCap`, `MongoCap`) |
-| `POST /mcp` | Public (read-only tools) | `mcp_tools.nk` | Live MCP `2026-07-28` JSON-RPC 2.0 server (4 tools) |
+| `GET /metrics` | Public | `handlers.nk` | O(1) Prometheus v3 counters, gauges (incl. outbox leases) & histograms — zero full MongoDB scan |
+| `POST /mcp` | Public (safe read-only tools) | `mcp_tools.nk` | Live MCP `2026-07-28` JSON-RPC 2.0 server (4 tools, query-layer category filter, public-safe status) |
 | `POST /auth/login` | Public (disabled in `prod`) | `handlers.nk` | Demo HS256 JWT issuance (`USER` / `ADMIN` roles) |
-| `GET /pets` | Public | `handlers.nk` | Lists CQRS catalog from MongoDB `pets_view` (`MongoCap`) |
+| `GET /pets?category=...` | Public | `handlers.nk` | Lists CQRS catalog from MongoDB `pets_view` with query-layer category filter (`all\|cat\|dog\|bird\|rabbit\|other`) |
 | `GET /pets/:id` | Public | `handlers.nk` | Fetches single pet profile from `pets_view` (`MongoCap`) |
-| `GET /pets/:id/photo` | Public | `handlers.nk` | Serves binary JPEG/PNG/WebP photo from confined `FsCap` |
-| `GET /pets/:id/quote?currency=USD` | Public | `handlers.nk` | Exact integer ISO 4217 FX quote (`Money`, zero `Float` drift) |
+| `GET /pets/:id/photo` | Public | `handlers.nk` | Serves content-addressed JPEG/PNG/WebP photo from confined `FsCap` |
+| `GET /pets/:id/quote?currency=USD` | Public | `handlers.nk` | Exact integer ISO 4217 FX quote (`source_amount_minor`/`amount_minor`/`target_currency`; rejects unknown codes with `400`) |
 | `POST /pets` | `WRITER` / `ADMIN` | `handlers.nk` → `create_pet.nk` | Creates pet + outbox event inside `unique PgTx` (`PgCap`) |
 | `PUT /pets/:id` | `WRITER` / `ADMIN` | `handlers.nk` → `create_pet.nk` | Updates pet + outbox event atomically (`PgCap`) |
-| `DELETE /pets/:id` | `WRITER` / `ADMIN` | `handlers.nk` → `create_pet.nk` | Deletes pet + photo + outbox tombstone (`PgCap`, `FsCap`) |
-| `POST /pets/:id/photo` | `WRITER` / `ADMIN` | `handlers.nk` | Base64 magic-byte validated upload (≤2 MiB, no SVG/XSS) (`FsCap`, `PgCap`) |
-| `DELETE /pets/:id/photo` | `WRITER` / `ADMIN` | `handlers.nk` | Removes binary photo & clears PG metadata (`FsCap`, `PgCap`) |
-| `POST /outbox/flush` | `WRITER` / `ADMIN` | `handlers.nk` → `outbox_relay.nk` | Manually drains pending outbox batch (`PgCap`, `MongoCap`, `ClockCap`) |
-| `GET /admin/stats` | `ADMIN` | `handlers.nk` | Live PG vs. MongoDB sync counts, outbox backlog & DLQ |
+| `DELETE /pets/:id` | `WRITER` / `ADMIN` | `handlers.nk` → `create_pet.nk` | Deletes pet + enqueues photo GC + outbox tombstone atomically; removes blob only post-commit |
+| `POST /pets/:id/photo` | `WRITER` / `ADMIN` | `handlers.nk` | Staged content-addressed upload (≤2 MiB, magic-byte checked, old blob deleted only post-commit) |
+| `DELETE /pets/:id/photo` | `WRITER` / `ADMIN` | `handlers.nk` | Clears PG photo metadata + schedules `photo_blob_gc` atomically; removes blob post-commit |
+| `POST /outbox/flush` | `WRITER` / `ADMIN` | `handlers.nk` → `outbox_relay.nk` | Recovers expired leases & drains pending outbox respecting per-aggregate causal order |
+| `GET /admin/stats` | `ADMIN` | `handlers.nk` | Live PG vs. MongoDB sync counts, outbox pending/processing/expired leases, DLQ & photo totals |
+| `POST /admin/outbox/dlq/:id/replay` | `ADMIN` | `handlers.nk` → `outbox_relay.nk` | Safely replays a DLQ event back to `PENDING` (idempotent projection) |
+| `POST /admin/photos/reconcile` | `ADMIN` | `handlers.nk` → `create_pet.nk` | Runs recoverable GC over `photo_blob_gc` and unreferenced orphan blobs |
 | `GET /admin/traces` | `ADMIN` | `handlers.nk` | Recent structured HTTP trace ring buffer (`KvStore`) |
 | `POST /__shutdown` | `ADMIN` (disabled in `prod`) | `handlers.nk` | Clean shutdown hook for E2E verification |
 
@@ -84,10 +86,10 @@ Every HTTP endpoint exposed to the Frontend SPA and external AI Agents is indexe
 - **Key Nokyma features used:**
   - **Refined types:** `type PrecioMascota = Int where self > 0` and `type NombreMascota = String where self.length > 0`.
   - **Algebraic Data Types (`CmdResult`) & Recoverable Driver Mapping:** Forces exhaustive `match` handling (`CmdOk | CmdDeleted | CmdErr`) and maps every `DriverError` (`ErrorKind::Unavailable`, `Timeout`, `Conflict`, `AmbiguousWrite`, etc.) via `driver_error_http_status` / `driver_error_code` to clean HTTP/MCP responses without leaking internal secrets.
-  - **Nominal interfaces:** `CommandStorePets` (write side) and `QueryViewPets` (read side, returning `Result[_, DriverError]`) define the CQRS contract cleanly without factory classes.
+  - **Nominal interfaces:** `CommandStorePets` (write side) and `QueryViewPets` (read side, including `listar_por_categoria` returning `Result[_, DriverError]`) define the CQRS contract cleanly without factory classes.
 
-### 4.2. [`create_pet.nk`](https://github.com/nokyma-lang/nokyma-examples/blob/main/pet_shop/create_pet.nk) — PostgreSQL Command Side & Linear Transactions
-- **Why it exists:** Encapsulates all PostgreSQL writes (`registrar_mascota`, `actualizar_mascota`, `eliminar_mascota`, `actualizar_foto_en_pg`), readiness probing (`pg_check_ready`), and schema bootstrap (`init_pg_schema`) using 100% recoverable `pg_*_try` APIs (zero strict trapping calls).
+### 4.2. [`create_pet.nk`](https://github.com/nokyma-lang/nokyma-examples/blob/main/pet_shop/create_pet.nk) — PostgreSQL Command Side, Linear Transactions & Photo GC Saga
+- **Why it exists:** Encapsulates all PostgreSQL writes (`registrar_mascota`, `actualizar_mascota`, `eliminar_mascota`, `actualizar_foto_en_pg`), orphan photo reconciliation (`reconciliar_fotos_huerfanas`), readiness probing (`pg_check_ready`), and fail-fast migration verification (`verify_pg_schema`) using 100% recoverable `pg_*_try` APIs. Versioned SQL migrations in [`pet_shop/migrations/`](https://github.com/nokyma-lang/nokyma-examples/tree/main/pet_shop/migrations) (`001_petshop_schema.sql`, `002_outbox_leases_and_photo_blobs.sql`) are the sole schema source of truth — zero ad-hoc DDL exists in application code.
 - **What we achieve:**
   - **Deterministic Perceus Auto-Rollback:** `let tx = pg_begin(self.pg)` produces a linear `unique PgTx`. If validation fails (e.g., `price_cents <= 0`) after opening the transaction, returning `CmdResult::CmdErr(...)` drops `tx` deterministically at scope exit and rolls back PostgreSQL automatically — making leaked transactions unrepresentable.
   - **Atomic Outbox Pattern:** Every pet mutation inserts its corresponding `outbox_events` row in the **same** `unique PgTx`, guaranteeing zero dual-write drift between PostgreSQL and MongoDB.
