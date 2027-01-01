@@ -81,7 +81,10 @@ fn seed_demo_pets_if_empty(
     if stage != "dev" {
         return 0
     }
-    let existing = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets", []))
+    let existing = match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets") {
+        Result::Ok(n) => n,
+        Result::Err(_) => { return 0 }
+    }
     if existing > 0 {
         return 0
     }
@@ -154,9 +157,30 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap, clk: ClockCap, rng: 
 
     // Cero autoridad ambiental: NetCap autoriza únicamente los 3 sockets exactos del stage activo
     let net = net_narrow(root_net, [pg_ep, mongo_ep, bind_addr])
-    let pg = pg_connect(net, pg_ep, pg_user, pg_pass, pg_db)
-    let mongo = mongo_connect(net, mongo_ep, mongo_db)
-    let _ = init_pg_schema(pg)
+    let pg = match pg_connect_try(net, pg_ep, pg_user, pg_pass, pg_db) {
+        Result::Ok(c) => c,
+        Result::Err(err) => {
+            let code = driver_error_code(err)
+            print("[PetShop FATAL startup] PostgreSQL connection failed: {code}")
+            return "STARTUP_ERR:" + code
+        }
+    }
+    let mongo = match mongo_connect_try(net, mongo_ep, mongo_db) {
+        Result::Ok(c) => c,
+        Result::Err(err) => {
+            let code = driver_error_code(err)
+            print("[PetShop FATAL startup] MongoDB connection failed: {code}")
+            return "STARTUP_ERR:" + code
+        }
+    }
+    match init_pg_schema(pg) {
+        Result::Ok(_) => {},
+        Result::Err(err) => {
+            let code = driver_error_code(err)
+            print("[PetShop FATAL startup] PostgreSQL schema init failed: {code}")
+            return "STARTUP_ERR:" + code
+        }
+    }
 
     let repo_cmd = RepoPostgresOutbox { pg: pg }
     let vista_qry = VistaMongoPets { mongo: mongo }
@@ -169,7 +193,7 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap, clk: ClockCap, rng: 
     let addr_real = http_listener_addr(srv)
 
     let stage_name = config_stage(cfg)
-    print("[PetShop CQRS v0.10.0-beta.2 stage={stage_name}] http://{addr_real} | PG={pg_ep} | Mongo={mongo_ep} | Photos={photos_dir} | Seeded={seeded} | Recuperados={recuperados}")
+    print("[PetShop CQRS v0.10.0-beta.3 stage={stage_name}] http://{addr_real} | PG={pg_ep} | Mongo={mongo_ep} | Photos={photos_dir} | Seeded={seeded} | Recuperados={recuperados}")
 
     let mut activo = true
     while activo {

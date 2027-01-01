@@ -101,11 +101,19 @@ struct PetQuote {
     locale: String
 }
 
-/// Estado de salud pública del microservicio (`GET /health`).
+/// Estado de salud pública del microservicio (`GET /health` — liveness).
 struct HealthStatus {
     ok: Bool,
     service: String,
     version: String,
+    stage: String
+}
+
+/// Estado de disponibilidad de dependencias (`GET /ready` — readiness real PG + MongoDB).
+struct ReadinessStatus {
+    ready: Bool,
+    postgres: String,
+    mongodb: String,
     stage: String
 }
 
@@ -143,24 +151,62 @@ struct LoginInput {
 /// Resultado algebraico (ADT sin excepciones) de cualquier comando de escritura sobre PostgreSQL.
 type CmdResult = CmdOk(Int, Mascota) | CmdDeleted(DeletePetResult) | CmdErr(Int, ApiError)
 
+/// Mapea un `DriverError` recuperable a su código HTTP público (sin filtrar detalles internos ni secretos).
+fn driver_error_http_status(err: DriverError) -> Int {
+    return match err {
+        DriverError::Failure(kind, _detail) => match kind {
+            ErrorKind::Unavailable => 503,
+            ErrorKind::Timeout => 503,
+            ErrorKind::ResourceExhausted => 503,
+            ErrorKind::AmbiguousWrite => 503,
+            ErrorKind::AuthFailed => 503,
+            ErrorKind::PermissionDenied => 403,
+            ErrorKind::NotFound => 404,
+            ErrorKind::InvalidInput => 400,
+            ErrorKind::Malformed => 502,
+            ErrorKind::Conflict => 409,
+            ErrorKind::Internal => 500
+        }
+    }
+}
+
+/// Mapea un `DriverError` recuperable a un código simbólico seguro y redactado para clientes HTTP/MCP.
+fn driver_error_code(err: DriverError) -> String {
+    return match err {
+        DriverError::Failure(kind, _detail) => match kind {
+            ErrorKind::Unavailable => "dependency_unavailable",
+            ErrorKind::Timeout => "dependency_timeout",
+            ErrorKind::ResourceExhausted => "dependency_overloaded",
+            ErrorKind::AmbiguousWrite => "ambiguous_write_reconcile",
+            ErrorKind::AuthFailed => "dependency_auth_failed",
+            ErrorKind::PermissionDenied => "dependency_permission_denied",
+            ErrorKind::NotFound => "resource_not_found",
+            ErrorKind::InvalidInput => "invalid_dependency_input",
+            ErrorKind::Malformed => "dependency_malformed_response",
+            ErrorKind::Conflict => "dependency_conflict",
+            ErrorKind::Internal => "dependency_internal_error"
+        }
+    }
+}
+
 /// Contrato Liskov del almacén transaccional de escritura (PostgreSQL + Outbox).
 interface CommandStorePets {
-    fn registrar_mascota(borrow self: Self, id: String, borrow doc: JsonDoc) -> CmdResult
+    fn registrar_mascota(self: Self, id: String, borrow doc: JsonDoc) -> CmdResult
         requires id.length > 0
 
-    fn actualizar_mascota(borrow self: Self, id: String, borrow doc: JsonDoc) -> CmdResult
+    fn actualizar_mascota(self: Self, id: String, borrow doc: JsonDoc) -> CmdResult
         requires id.length > 0
 
-    fn eliminar_mascota(borrow self: Self, id: String) -> CmdResult
+    fn eliminar_mascota(self: Self, id: String) -> CmdResult
         requires id.length > 0
 }
 
-/// Contrato Liskov del modelo de lectura desacoplado CQRS sobre MongoDB.
+/// Contrato Liskov del modelo de lectura desacoplado CQRS sobre MongoDB (errores recuperables explícitos).
 interface QueryViewPets {
-    fn obtener_por_id(borrow self: Self, id: String) -> String
+    fn obtener_por_id(borrow self: Self, id: String) -> Result[Option[String], DriverError]
         requires id.length > 0
 
-    fn listar_catalogo(borrow self: Self) -> String
+    fn listar_catalogo(borrow self: Self) -> Result[String, DriverError]
 }
 
 /// Valida que un importe en céntimos cumpla el tipo refinado `PrecioMascota` (`> 0`).

@@ -56,16 +56,34 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap) -> String {
     let mongo_db = env_get_or(env, "MONGO_DB", "petshop_cqrs_e2e")
 
     let net = net_narrow(root_net, [pg_ep, mongo_ep, "127.0.0.1:*"])
-    let pg = pg_connect(net, pg_ep, pg_user, pg_pass, pg_db)
-    let mongo = mongo_connect(net, mongo_ep, mongo_db)
-    let _ = init_pg_schema(pg)
+    let pg = match pg_connect_try(net, pg_ep, pg_user, pg_pass, pg_db) {
+        Result::Ok(c) => c,
+        Result::Err(err) => {
+            assert(false, "E2E PG connect failed: " + driver_error_code(err))
+            return "ERR_PG"
+        }
+    }
+    let mongo = match mongo_connect_try(net, mongo_ep, mongo_db) {
+        Result::Ok(c) => c,
+        Result::Err(err) => {
+            assert(false, "E2E Mongo connect failed: " + driver_error_code(err))
+            return "ERR_MONGO"
+        }
+    }
+    match init_pg_schema(pg) {
+        Result::Ok(_) => {},
+        Result::Err(err) => {
+            assert(false, "E2E schema init failed: " + driver_error_code(err))
+            return "ERR_SCHEMA"
+        }
+    }
 
     // Limpiar estado previo para ejecución determinista e idempotente
-    let _ = pg_exec(pg, "DELETE FROM outbox_dlq", [])
-    let _ = pg_exec(pg, "DELETE FROM outbox_events", [])
-    let _ = pg_exec(pg, "DELETE FROM pets", [])
-    let _ = mongo_delete_one(mongo, "pets_view", "pet-luna")
-    let _ = mongo_delete_one(mongo, "pets_view", "pet-ghost")
+    let _ = pg_exec_try(pg, "DELETE FROM outbox_dlq", [])
+    let _ = pg_exec_try(pg, "DELETE FROM outbox_events", [])
+    let _ = pg_exec_try(pg, "DELETE FROM pets", [])
+    let _ = mongo_delete_one_try(mongo, "pets_view", "pet-luna")
+    let _ = mongo_delete_one_try(mongo, "pets_view", "pet-ghost")
 
     let fs_photos = fs_narrow(root_fs, "pet_shop/data/e2e_photos")
     let fs_i18n = fs_readonly(fs_narrow(root_fs, "pet_shop/i18n"))
@@ -79,8 +97,10 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap) -> String {
     sync {
         spawn loop_servidor_e2e(srv, pg, mongo, fs_photos, fs_i18n, secreto, clk)
 
-        // 1. Healthcheck, /metrics Prometheus v3, /mcp tools/list y lectura anónima pública (200)
+        // 1. Liveness (/health), Readiness (/ready), /metrics Prometheus v3, /mcp tools/list y lectura anónima pública (200)
         let r_health = http_get(net, base_url + "/health") |> extraer_http
+        let r_ready = http_get(net, base_url + "/ready") |> extraer_http
+        assert(str_starts_with(r_ready, "200:") and str_contains(r_ready, "\"ready\":true"), "GET /ready must report PG+Mongo ready")
         let r_metrics = http_get(net, base_url + "/metrics") |> extraer_http
         assert(str_starts_with(r_metrics, "200:") and str_contains(r_metrics, "# TYPE petshop_"), "GET /metrics must return Prometheus v3 families")
         let r_mcp = http_post_json(net, base_url + "/mcp", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", "") |> extraer_http
@@ -154,8 +174,20 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap) -> String {
         resumen = r_health + " | " + r_stats_unauth + " | " + r_login_bad + " | " + r_bad + " | " + r_create + " | " + r_before_flush + " | " + r_flush_1 + " | " + r_stats_admin + " | " + r_user_read + " | " + r_user_quote + " | " + r_user_write + " | " + r_user_stats + " | " + r_update + " | " + r_list + " | " + r_delete + " | " + r_after_del + " | " + r_stop
     }
 
-    let ghost_rows = pg_query_doc(pg, "SELECT id FROM pets WHERE id = $1", ["pet-ghost"])
-    let pending_outbox = pg_query_doc(pg, "SELECT id FROM outbox_events WHERE published = FALSE", [])
+    let ghost_rows = match pg_query_doc_try(pg, "SELECT id FROM pets WHERE id = $1", ["pet-ghost"]) {
+        Result::Ok(d) => d,
+        Result::Err(_) => {
+            assert(false, "pg_query_doc_try failed checking ghost pet")
+            return "E2E_PG_QUERY_ERROR"
+        }
+    }
+    let pending_outbox = match pg_query_doc_try(pg, "SELECT id FROM outbox_events WHERE published = FALSE", []) {
+        Result::Ok(d) => d,
+        Result::Err(_) => {
+            assert(false, "pg_query_doc_try failed checking pending outbox")
+            return "E2E_PG_QUERY_ERROR"
+        }
+    }
     assert(jdoc_len(ghost_rows) == 0, "ghost pet must never be committed")
     assert(jdoc_len(pending_outbox) == 0, "all outbox events must be published")
 

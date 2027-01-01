@@ -8,13 +8,19 @@ import "domain.nk"
 import "create_pet.nk"
 import "outbox_relay.nk"
 
-/// Parses a `COUNT(*) AS cnt` or `COALESCE(SUM(...), 0) AS cnt` row from `pg_query_doc`.
+/// Parses a `COUNT(*) AS cnt` or `COALESCE(SUM(...), 0) AS cnt` row from `pg_query_doc_try`.
 fn extraer_pg_count(borrow doc: JsonDoc) -> Int {
     if jdoc_len(doc) == 0 {
         return 0
     }
     let row = jdoc_at(doc, 0)
     return jdoc_int_or(row, "cnt", 0)
+}
+
+/// Executes a count query via `pg_query_doc_try` without silently turning DB failures into 0.
+fn pg_count_try(pg: PgCap, sql: String) -> Result[Int, DriverError] {
+    let doc = pg_query_doc_try(pg, sql, [])?
+    return Result::Ok(extraer_pg_count(doc))
 }
 
 /// Returns deterministic ISO 4217 FX rate from EUR using native `Map[String, String]` (zero Float drift).
@@ -57,7 +63,7 @@ fn petshop_mcp_tools() -> List[McpTool] {
     ]
 }
 
-/// Dispatches a JSON-RPC 2.0 MCP request (`POST /mcp`) against PetShop's read/write capabilities.
+/// Dispatches a JSON-RPC 2.0 MCP request (`POST /mcp`) against PetShop's recoverable read/write capabilities.
 fn dispatch_petshop_mcp(
     cuerpo: String,
     repo_cmd: RepoPostgresOutbox,
@@ -72,26 +78,59 @@ fn dispatch_petshop_mcp(
     }
     let handler = (tool_name: String, args_json: String) => {
         if tool_name == "petshop_list_catalog" {
-            let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
-            return Result::Ok(vista_qry.listar_catalogo())
+            return match vista_qry.listar_catalogo() {
+                Result::Ok(raw) => {
+                    let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
+                    Result::Ok(raw)
+                },
+                Result::Err(err) => {
+                    let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "dep_error"), 1)
+                    Result::Err(driver_error_code(err))
+                }
+            }
         }
         if tool_name == "petshop_get_pet" {
             let pid = if json_has_key(args_json, "id") { json_get_str(args_json, "id") } else { "" }
-            let doc = if pid.length > 0 { vista_qry.obtener_por_id(pid) } else { "" }
-            if doc.length == 0 {
+            if pid.length == 0 {
                 let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "not_found"), 1)
                 return Result::Err("pet_not_found: " + pid)
             }
-            let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
-            return Result::Ok(doc)
+            return match vista_qry.obtener_por_id(pid) {
+                Result::Ok(opt_doc) => match opt_doc {
+                    Option::Some(doc) => {
+                        let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
+                        Result::Ok(doc)
+                    },
+                    Option::None => {
+                        let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "not_found"), 1)
+                        Result::Err("pet_not_found: " + pid)
+                    }
+                },
+                Result::Err(err) => {
+                    let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "dep_error"), 1)
+                    Result::Err(driver_error_code(err))
+                }
+            }
         }
         if tool_name == "petshop_quote_currency" {
             let pid = if json_has_key(args_json, "id") { json_get_str(args_json, "id") } else { "" }
             let cur = if json_has_key(args_json, "currency") { json_get_str(args_json, "currency") } else { "EUR" }
-            let doc_raw = if pid.length > 0 { vista_qry.obtener_por_id(pid) } else { "" }
-            if doc_raw.length == 0 {
+            if pid.length == 0 {
                 let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "not_found"), 1)
                 return Result::Err("pet_not_found: " + pid)
+            }
+            let doc_raw = match vista_qry.obtener_por_id(pid) {
+                Result::Ok(opt_doc) => match opt_doc {
+                    Option::Some(d) => d,
+                    Option::None => {
+                        let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "not_found"), 1)
+                        return Result::Err("pet_not_found: " + pid)
+                    }
+                },
+                Result::Err(err) => {
+                    let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "dep_error"), 1)
+                    return Result::Err(driver_error_code(err))
+                }
             }
             match json_parse(doc_raw) {
                 JsonParseResult::JsonOk(pdoc) => {
@@ -115,12 +154,30 @@ fn dispatch_petshop_mcp(
             }
         }
         if tool_name == "petshop_system_status" {
-            let pg_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets", []))
-            let ob_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status != 'DLQ'", []))
-            let dlq_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_dlq", []))
-            let ph_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets WHERE photo_bytes > 0", []))
-            let ph_bytes = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COALESCE(SUM(photo_bytes), 0) AS cnt FROM pets", []))
-            let mraw = vista_qry.listar_catalogo()
+            let pg_cnt = match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets") {
+                Result::Ok(n) => n,
+                Result::Err(err) => { return Result::Err(driver_error_code(err)) }
+            }
+            let ob_cnt = match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status != 'DLQ'") {
+                Result::Ok(n) => n,
+                Result::Err(err) => { return Result::Err(driver_error_code(err)) }
+            }
+            let dlq_cnt = match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_dlq") {
+                Result::Ok(n) => n,
+                Result::Err(err) => { return Result::Err(driver_error_code(err)) }
+            }
+            let ph_cnt = match pg_count_try(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets WHERE photo_bytes > 0") {
+                Result::Ok(n) => n,
+                Result::Err(err) => { return Result::Err(driver_error_code(err)) }
+            }
+            let ph_bytes = match pg_count_try(repo_cmd.pg, "SELECT COALESCE(SUM(photo_bytes), 0) AS cnt FROM pets") {
+                Result::Ok(n) => n,
+                Result::Err(err) => { return Result::Err(driver_error_code(err)) }
+            }
+            let mraw = match vista_qry.listar_catalogo() {
+                Result::Ok(raw) => raw,
+                Result::Err(err) => { return Result::Err(driver_error_code(err)) }
+            }
             let mcnt = match json_parse(mraw) {
                 JsonParseResult::JsonOk(md) => jdoc_len(md),
                 JsonParseResult::JsonInvalid(_) => 0
@@ -143,7 +200,7 @@ fn dispatch_petshop_mcp(
     if rpc_method != "tools/call" {
         let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", rpc_method, "tool", "none", "outcome", "ok"), 1)
     }
-    let rpc_resp = mcp_dispatch_jsonrpc("nokyma-petshop-mcp", "0.10.0-beta.2", tools, cuerpo, handler)
+    let rpc_resp = mcp_dispatch_jsonrpc("nokyma-petshop-mcp", "0.10.0-beta.3", tools, cuerpo, handler)
     if rpc_resp.length > 0 {
         return rpc_resp
     }

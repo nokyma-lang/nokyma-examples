@@ -1,7 +1,7 @@
-# PetShop CQRS — Reference Architecture & File-by-File Guide (`v0.10.0-beta.2`)
+# PetShop CQRS — Reference Architecture & File-by-File Guide (`v0.10.0-beta.3`)
 
 > [!NOTE]
-> **Reference Prototype (`v0.10.0-beta.2`):** `pet_shop/` is Nokyma's flagship **AI-First reference application** demonstrating how humans and LLM agents build, verify, and safely evolve a full-stack service without hexagonal-architecture ceremony. Like all `0.x` artifacts, it is pre-1.0 (do not deploy to production until Gate 2 independent security audits complete; MongoDB driver features remain frozen during Gate 1 per [`nokyma#262`](https://github.com/nokyma-lang/nokyma/issues/262)).
+> **Reference Prototype (`v0.10.0-beta.3`):** `pet_shop/` is Nokyma's flagship **AI-First reference application** demonstrating how humans and LLM agents build, verify, and safely evolve a full-stack service without hexagonal-architecture ceremony. Like all `0.x` artifacts, it is pre-1.0 (do not deploy to production until Gate 2 independent security audits complete; MongoDB driver features remain frozen during Gate 1 per [`nokyma#262`](https://github.com/nokyma-lang/nokyma/issues/262)).
 
 ---
 
@@ -56,7 +56,8 @@ Every HTTP endpoint exposed to the Frontend SPA and external AI Agents is indexe
 
 | Method & Path | Auth Role | Module | Backing Capability / Purpose |
 | :--- | :--- | :--- | :--- |
-| `GET /health` | Public | `handlers.nk` | Liveness/readiness JSON (`version: "0.10.0-beta.2"`, `stage`) |
+| `GET /health` | Public | `handlers.nk` | Process liveness probe (`version: "0.10.0-beta.3"`, `stage`) — never blocks on DBs |
+| `GET /ready` | Public | `handlers.nk` | Dependency readiness probe (`200` when PG + MongoDB ping OK via `*_try`, `503` otherwise) |
 | `GET /metrics` | Public | `handlers.nk` | Prometheus v3 counters, gauges & histograms (`PgCap`, `MongoCap`) |
 | `POST /mcp` | Public (read-only tools) | `mcp_tools.nk` | Live MCP `2026-07-28` JSON-RPC 2.0 server (4 tools) |
 | `POST /auth/login` | Public (disabled in `prod`) | `handlers.nk` | Demo HS256 JWT issuance (`USER` / `ADMIN` roles) |
@@ -82,11 +83,11 @@ Every HTTP endpoint exposed to the Frontend SPA and external AI Agents is indexe
 - **Why it exists:** Single source of truth for all data shapes, domain invariants, and CQRS boundaries — with **zero I/O capabilities** (`nokymac perms` reports `[]` for every function in `domain.nk`).
 - **Key Nokyma features used:**
   - **Refined types:** `type PrecioMascota = Int where self > 0` and `type NombreMascota = String where self.length > 0`.
-  - **Algebraic Data Types (`CmdResult`):** Forces exhaustive `match` handling (`CmdOk | CmdDeleted | CmdErr`) — no uncaught exceptions.
-  - **Nominal interfaces:** `CommandRepoPets` (write side) and `QueryViewPets` (read side) define the CQRS contract cleanly without factory classes.
+  - **Algebraic Data Types (`CmdResult`) & Recoverable Driver Mapping:** Forces exhaustive `match` handling (`CmdOk | CmdDeleted | CmdErr`) and maps every `DriverError` (`ErrorKind::Unavailable`, `Timeout`, `Conflict`, `AmbiguousWrite`, etc.) via `driver_error_http_status` / `driver_error_code` to clean HTTP/MCP responses without leaking internal secrets.
+  - **Nominal interfaces:** `CommandStorePets` (write side) and `QueryViewPets` (read side, returning `Result[_, DriverError]`) define the CQRS contract cleanly without factory classes.
 
 ### 4.2. [`create_pet.nk`](https://github.com/nokyma-lang/nokyma-examples/blob/main/pet_shop/create_pet.nk) — PostgreSQL Command Side & Linear Transactions
-- **Why it exists:** Encapsulates all PostgreSQL writes (`registrar_mascota`, `actualizar_mascota`, `eliminar_mascota`, `actualizar_foto_en_pg`) and schema bootstrap (`init_pg_schema`).
+- **Why it exists:** Encapsulates all PostgreSQL writes (`registrar_mascota`, `actualizar_mascota`, `eliminar_mascota`, `actualizar_foto_en_pg`), readiness probing (`pg_check_ready`), and schema bootstrap (`init_pg_schema`) using 100% recoverable `pg_*_try` APIs (zero strict trapping calls).
 - **What we achieve:**
   - **Deterministic Perceus Auto-Rollback:** `let tx = pg_begin(self.pg)` produces a linear `unique PgTx`. If validation fails (e.g., `price_cents <= 0`) after opening the transaction, returning `CmdResult::CmdErr(...)` drops `tx` deterministically at scope exit and rolls back PostgreSQL automatically — making leaked transactions unrepresentable.
   - **Atomic Outbox Pattern:** Every pet mutation inserts its corresponding `outbox_events` row in the **same** `unique PgTx`, guaranteeing zero dual-write drift between PostgreSQL and MongoDB.
@@ -140,7 +141,7 @@ Every HTTP endpoint exposed to the Frontend SPA and external AI Agents is indexe
 - [`migrations/001_petshop_schema.sql`](https://github.com/nokyma-lang/nokyma-examples/blob/main/pet_shop/migrations/001_petshop_schema.sql): Idempotent DDL for `pets`, `outbox_events`, and `outbox_dlq`.
 - [`config/{dev,staging,prod}.json`](https://github.com/nokyma-lang/nokyma-examples/tree/main/pet_shop/config): Stage-scoped non-secret configuration loaded via `fs_readonly` + `config_load`.
 - [`i18n/*.json`](https://github.com/nokyma-lang/nokyma-examples/tree/main/pet_shop/i18n): Localized API error catalogs read via `fs_i18n`.
-- [`Dockerfile.cloudrun`](https://github.com/nokyma-lang/nokyma-examples/blob/main/pet_shop/Dockerfile.cloudrun): Minimal container image pinned to the verified Nokyma release binary (`v0.10.0-beta.2`) with explicit `--allow-env`, `--allow-fs`, and `--allow-net` runtime capability grants.
+- [`Dockerfile.cloudrun`](https://github.com/nokyma-lang/nokyma-examples/blob/main/pet_shop/Dockerfile.cloudrun): Minimal container image pinned to the verified Nokyma release binary (`v0.10.0-beta.3`) with explicit `--allow-env`, `--allow-fs`, and `--allow-net` runtime capability grants.
 
 ---
 

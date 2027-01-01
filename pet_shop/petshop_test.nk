@@ -97,3 +97,20 @@ test "Enterprise stdlib integration: RequestContext, cumulative i18n Validation 
     let page = Page { items: filtered, total: filtered.length, page: 1, page_size: 10 }
     assert(page.total == 3 and first_or(page.items, "none") == "Luna", "generic Page[String] pagination works")
 }
+
+test "Recoverable DriverError maps cleanly to HTTP status codes without leaking internals" {
+    let e_unavail = DriverError::Failure(ErrorKind::Unavailable, "postgres://admin:secret@127.0.0.1:5432 refused")
+    let e_timeout = DriverError::Failure(ErrorKind::Timeout, "deadline exceeded")
+    let e_conflict = DriverError::Failure(ErrorKind::Conflict, "duplicate key")
+    let e_ambig = DriverError::Failure(ErrorKind::AmbiguousWrite, "commit uncertain")
+    let e_notfound = DriverError::Failure(ErrorKind::NotFound, "missing file")
+
+    assert(driver_error_http_status(e_unavail) == 503, "Unavailable -> 503")
+    assert(driver_error_code(e_unavail) == "dependency_unavailable", "Unavailable code redacted")
+    assert(not str_contains(driver_error_code(e_unavail), "secret"), "code never leaks credentials")
+    assert(driver_error_http_status(e_timeout) == 503, "Timeout -> 503")
+    assert(driver_error_http_status(e_conflict) == 409, "Conflict -> 409")
+    assert(driver_error_http_status(e_ambig) == 503 and driver_error_code(e_ambig) == "ambiguous_write_reconcile", "AmbiguousWrite -> 503 reconcile")
+    assert(driver_error_http_status(e_notfound) == 404, "NotFound -> 404")
+    assert(normalizar_ruta_metricas("/ready") == "/ready", "/ready route preserved in metrics")
+}

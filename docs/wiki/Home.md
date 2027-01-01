@@ -1,9 +1,9 @@
-# Nokyma Examples Wiki (`v0.10.0-beta.2` — Experimental · Pre-1.0)
+# Nokyma Examples Wiki (`v0.10.0-beta.3` — Experimental · Pre-1.0)
 
 Welcome to the **`nokyma-examples`** Wiki (maintained as Docs-as-Code in [`docs/wiki/`](https://github.com/nokyma-lang/nokyma-examples/tree/main/docs/wiki) and auto-synced on every push to `main`).
 
 > [!CAUTION]
-> **Not Production-Ready:** All examples in this repository are **experimental prototypes** targeting Nokyma `v0.10.0-beta.2`. Phases 61–64e closed all reproduced P0 defects, added zero-ambient-authority root capabilities across all examples, and modernized `pet_shop/` as the AI-First reference app; do **not** deploy to production until Gate 1 exit (live multi-model benchmark) and Gate 2 independent external security audits are completed.
+> **Not Production-Ready:** All examples in this repository are **experimental prototypes** targeting Nokyma `v0.10.0-beta.3`. Phases 61–64e closed all reproduced P0 defects, added zero-ambient-authority root capabilities across all examples, and modernized `pet_shop/` as the AI-First reference app; do **not** deploy to production until Gate 1 exit (live multi-model benchmark) and Gate 2 independent external security audits are completed.
 
 ---
 

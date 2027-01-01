@@ -1,28 +1,38 @@
 import "domain.nk"
 
-/// Adaptador transaccional PostgreSQL 16 + Transactional Outbox con `unique PgTx` Perceus.
+/// Adaptador transaccional PostgreSQL 16 + Transactional Outbox con `unique PgTx` Perceus y errores recuperables `*_try`.
 struct RepoPostgresOutbox {
     pg: PgCap
 }
 
-/// Inicializa de forma idempotente las tablas `pets`, `outbox_events` y `outbox_dlq` en PostgreSQL.
-fn init_pg_schema(pg: PgCap) -> Bool {
+/// Comprueba disponibilidad real de PostgreSQL (`GET /ready`) sin abortar la tarea si cae el socket.
+fn pg_check_ready(pg: PgCap) -> Bool {
+    return match pg_query_doc_try(pg, "SELECT 1 AS ok", []) {
+        Result::Ok(_) => true,
+        Result::Err(_) => false
+    }
+}
+
+/// Inicializa de forma idempotente las tablas `pets`, `outbox_events` y `outbox_dlq` usando `pg_exec_try`.
+/// Nota: En Fase 67 (`#39`) este bootstrap será sustituido por migraciones SQL versionadas como única fuente de verdad.
+fn init_pg_schema(pg: PgCap) -> Result[Bool, DriverError] {
     let sql_pets = "CREATE TABLE IF NOT EXISTS pets (id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, breed TEXT NOT NULL DEFAULT '', age_months INTEGER NOT NULL DEFAULT 0, price_cents BIGINT NOT NULL, status TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', photo_url TEXT NOT NULL DEFAULT '', photo_mime TEXT NOT NULL DEFAULT '', photo_bytes INTEGER NOT NULL DEFAULT 0)"
-    let r1 = pg_exec(pg, sql_pets, [])
-    let _ = pg_exec(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS breed TEXT NOT NULL DEFAULT ''", [])
-    let _ = pg_exec(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS age_months INTEGER NOT NULL DEFAULT 0", [])
-    let _ = pg_exec(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''", [])
-    let _ = pg_exec(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS photo_url TEXT NOT NULL DEFAULT ''", [])
-    let _ = pg_exec(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS photo_mime TEXT NOT NULL DEFAULT ''", [])
-    let _ = pg_exec(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS photo_bytes INTEGER NOT NULL DEFAULT 0", [])
+    let _ = pg_exec_try(pg, sql_pets, [])?
+    let _ = pg_exec_try(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS breed TEXT NOT NULL DEFAULT ''", [])?
+    let _ = pg_exec_try(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS age_months INTEGER NOT NULL DEFAULT 0", [])?
+    let _ = pg_exec_try(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''", [])?
+    let _ = pg_exec_try(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS photo_url TEXT NOT NULL DEFAULT ''", [])?
+    let _ = pg_exec_try(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS photo_mime TEXT NOT NULL DEFAULT ''", [])?
+    let _ = pg_exec_try(pg, "ALTER TABLE pets ADD COLUMN IF NOT EXISTS photo_bytes INTEGER NOT NULL DEFAULT 0", [])?
 
     let sql_outbox = "CREATE TABLE IF NOT EXISTS outbox_events (id SERIAL PRIMARY KEY, event_type TEXT NOT NULL, aggregate_id TEXT NOT NULL, payload_json TEXT NOT NULL, published BOOLEAN NOT NULL DEFAULT FALSE, status TEXT NOT NULL DEFAULT 'PENDING', retry_count INTEGER NOT NULL DEFAULT 0)"
-    let r2 = pg_exec(pg, sql_outbox, [])
-    let _ = pg_exec(pg, "ALTER TABLE outbox_events ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'PENDING'", [])
-    let _ = pg_exec(pg, "ALTER TABLE outbox_events ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0", [])
+    let _ = pg_exec_try(pg, sql_outbox, [])?
+    let _ = pg_exec_try(pg, "ALTER TABLE outbox_events ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'PENDING'", [])?
+    let _ = pg_exec_try(pg, "ALTER TABLE outbox_events ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0", [])?
+
     let sql_dlq = "CREATE TABLE IF NOT EXISTS outbox_dlq (id SERIAL PRIMARY KEY, outbox_event_id INTEGER NOT NULL, event_type TEXT NOT NULL, aggregate_id TEXT NOT NULL, payload_json TEXT NOT NULL, reason TEXT NOT NULL)"
-    let r3 = pg_exec(pg, sql_dlq, [])
-    return (r1 >= 0) and (r2 >= 0) and (r3 >= 0)
+    let _ = pg_exec_try(pg, sql_dlq, [])?
+    return Result::Ok(true)
 }
 
 fn construir_mascota_desde_fila(borrow row: JsonDoc) -> Mascota {
@@ -41,6 +51,10 @@ fn construir_mascota_desde_fila(borrow row: JsonDoc) -> Mascota {
     }
 }
 
+fn cmd_from_driver_err(err: DriverError) -> CmdResult {
+    return CmdResult::CmdErr(driver_error_http_status(err), ApiError { error: driver_error_code(err) })
+}
+
 /// Actualiza los metadatos de foto (`photo_url`, `photo_mime`, `photo_bytes`) en PG + Outbox dentro de `unique PgTx`.
 fn actualizar_foto_en_pg(
     pg: PgCap,
@@ -49,20 +63,29 @@ fn actualizar_foto_en_pg(
     photo_mime: String,
     photo_bytes: Int
 ) -> CmdResult {
-    let tx = pg_begin(pg)
-    let existe_doc = pg_tx_query_doc(
+    let mut tx = match pg_begin_try(pg) {
+        Result::Ok(t) => t,
+        Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
+    let existe_doc = match pg_tx_query_doc_try(
         tx,
         "SELECT id, name, category, breed, age_months, price_cents, status, description, photo_url, photo_mime, photo_bytes FROM pets WHERE id = $1",
         [id]
-    )
+    ) {
+        Result::Ok(d) => d,
+        Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
     if jdoc_len(existe_doc) == 0 {
         return CmdResult::CmdErr(404, ApiError { error: "pet_not_found" })
     }
-    let tx = pg_tx_exec(
+    match pg_tx_exec_try(
         tx,
         "UPDATE pets SET photo_url = $2, photo_mime = $3, photo_bytes = CAST($4 AS INTEGER) WHERE id = $1",
         [id, photo_url, photo_mime, to_string(photo_bytes)]
-    )
+    ) {
+        Result::Ok(_) => {},
+        Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
     let row = jdoc_at(existe_doc, 0)
     let entidad = Mascota {
         id: id,
@@ -79,166 +102,214 @@ fn actualizar_foto_en_pg(
     }
     let payload = serializar_mascota_vista(entidad)
     let sql_outbox = "INSERT INTO outbox_events (event_type, aggregate_id, payload_json, published) VALUES ($1, $2, $3, FALSE)"
-    let tx = pg_tx_exec(tx, sql_outbox, ["PET_UPSERTED", id, payload])
-    return match pg_commit(tx) {
-        PgCommitResult::Ok(_) => CmdResult::CmdOk(200, entidad),
-        PgCommitResult::Err(_) => CmdResult::CmdErr(500, ApiError { error: "pg_commit_failed" })
+    match pg_tx_exec_try(tx, sql_outbox, ["PET_UPSERTED", id, payload]) {
+        Result::Ok(_) => {},
+        Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
+    return match pg_commit_try(tx) {
+        Result::Ok(_) => CmdResult::CmdOk(200, entidad),
+        Result::Err(err) => cmd_from_driver_err(err)
+    }
+}
+
+fn pg_registrar_mascota(pg: PgCap, id: String, borrow doc: JsonDoc) -> CmdResult {
+    if not jdoc_has_all(doc, ["name", "category", "price_cents"]) {
+        return CmdResult::CmdErr(400, ApiError { error: "missing_required_fields" })
+    }
+
+    let name = jdoc_str(doc, "name")
+    let category = jdoc_str(doc, "category")
+    let breed = jdoc_str_or(doc, "breed", "")
+    let age_months = max(jdoc_int_or(doc, "age_months", 0), 0)
+    let price_cents = jdoc_int(doc, "price_cents")
+    let status = jdoc_str_or(doc, "status", "available")
+    let description = jdoc_str_or(doc, "description", "")
+    let photo_url = jdoc_str_or(doc, "photo_url", "")
+    let photo_mime = jdoc_str_or(doc, "photo_mime", "")
+    let photo_bytes = max(jdoc_int_or(doc, "photo_bytes", 0), 0)
+
+    let mut tx = match pg_begin_try(pg) {
+        Result::Ok(t) => t,
+        Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
+
+    let sql_insert = "INSERT INTO pets (id, name, category, breed, age_months, price_cents, status, description, photo_url, photo_mime, photo_bytes) VALUES ($1, $2, $3, $4, CAST($5 AS INTEGER), CAST($6 AS BIGINT), $7, $8, $9, $10, CAST($11 AS INTEGER)) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, category = EXCLUDED.category, breed = EXCLUDED.breed, age_months = EXCLUDED.age_months, price_cents = EXCLUDED.price_cents, status = EXCLUDED.status, description = EXCLUDED.description"
+    match pg_tx_exec_try(tx, sql_insert, [
+        id,
+        name,
+        category,
+        breed,
+        to_string(age_months),
+        to_string(price_cents),
+        status,
+        description,
+        photo_url,
+        photo_mime,
+        to_string(photo_bytes)
+    ]) {
+        Result::Ok(_) => {},
+        Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
+
+    // Si las invariantes de dominio fallan, salimos temprano SIN llamar a pg_rollback:
+    // Perceus inyecta Drop(tx) y revierte en PostgreSQL tanto la fila como la transacción.
+    if (name.length == 0) or (price_cents <= 0) {
+        let _ = metric_inc("petshop_perceus_rollbacks_total", 1)
+        return CmdResult::CmdErr(400, ApiError { error: "invalid_domain_price_or_name_rolled_back" })
+    }
+
+    let entidad = Mascota {
+        id: id,
+        name: validar_nombre_dominio(name),
+        category: category,
+        breed: breed,
+        age_months: age_months,
+        price_cents: validar_precio_dominio(price_cents),
+        status: status,
+        description: description,
+        photo_url: photo_url,
+        photo_mime: photo_mime,
+        photo_bytes: photo_bytes
+    }
+    let payload = serializar_mascota_vista(entidad)
+
+    let sql_outbox = "INSERT INTO outbox_events (event_type, aggregate_id, payload_json, published) VALUES ($1, $2, $3, FALSE)"
+    match pg_tx_exec_try(tx, sql_outbox, ["PET_UPSERTED", id, payload]) {
+        Result::Ok(_) => {},
+        Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
+
+    return match pg_commit_try(tx) {
+        Result::Ok(_) => CmdResult::CmdOk(201, entidad),
+        Result::Err(err) => cmd_from_driver_err(err)
+    }
+}
+
+fn pg_actualizar_mascota(pg: PgCap, id: String, borrow doc: JsonDoc) -> CmdResult {
+    if not jdoc_has_all(doc, ["name", "category", "price_cents"]) {
+        return CmdResult::CmdErr(400, ApiError { error: "missing_required_fields" })
+    }
+
+    let name = jdoc_str(doc, "name")
+    let category = jdoc_str(doc, "category")
+    let breed = jdoc_str_or(doc, "breed", "")
+    let age_months = max(jdoc_int_or(doc, "age_months", 0), 0)
+    let price_cents = jdoc_int(doc, "price_cents")
+    let status = jdoc_str_or(doc, "status", "available")
+    let description = jdoc_str_or(doc, "description", "")
+
+    if (name.length == 0) or (price_cents <= 0) {
+        let _ = metric_inc("petshop_perceus_rollbacks_total", 1)
+        return CmdResult::CmdErr(400, ApiError { error: "invalid_domain_price_or_name_rolled_back" })
+    }
+
+    let mut tx = match pg_begin_try(pg) {
+        Result::Ok(t) => t,
+        Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
+
+    let existe_doc = match pg_tx_query_doc_try(
+        tx,
+        "SELECT id, photo_url, photo_mime, photo_bytes FROM pets WHERE id = $1",
+        [id]
+    ) {
+        Result::Ok(d) => d,
+        Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
+    if jdoc_len(existe_doc) == 0 {
+        return CmdResult::CmdErr(404, ApiError { error: "pet_not_found" })
+    }
+    let cur_row = jdoc_at(existe_doc, 0)
+    let photo_url = jdoc_str_or(cur_row, "photo_url", "")
+    let photo_mime = jdoc_str_or(cur_row, "photo_mime", "")
+    let photo_bytes = jdoc_int_or(cur_row, "photo_bytes", 0)
+
+    let sql_upd = "UPDATE pets SET name = $2, category = $3, breed = $4, age_months = CAST($5 AS INTEGER), price_cents = CAST($6 AS BIGINT), status = $7, description = $8 WHERE id = $1"
+    match pg_tx_exec_try(tx, sql_upd, [
+        id,
+        name,
+        category,
+        breed,
+        to_string(age_months),
+        to_string(price_cents),
+        status,
+        description
+    ]) {
+        Result::Ok(_) => {},
+        Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
+
+    let entidad = Mascota {
+        id: id,
+        name: validar_nombre_dominio(name),
+        category: category,
+        breed: breed,
+        age_months: age_months,
+        price_cents: validar_precio_dominio(price_cents),
+        status: status,
+        description: description,
+        photo_url: photo_url,
+        photo_mime: photo_mime,
+        photo_bytes: photo_bytes
+    }
+    let payload = serializar_mascota_vista(entidad)
+
+    let sql_outbox = "INSERT INTO outbox_events (event_type, aggregate_id, payload_json, published) VALUES ($1, $2, $3, FALSE)"
+    match pg_tx_exec_try(tx, sql_outbox, ["PET_UPSERTED", id, payload]) {
+        Result::Ok(_) => {},
+        Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
+
+    return match pg_commit_try(tx) {
+        Result::Ok(_) => CmdResult::CmdOk(200, entidad),
+        Result::Err(err) => cmd_from_driver_err(err)
+    }
+}
+
+fn pg_eliminar_mascota(pg: PgCap, id: String) -> CmdResult {
+    let mut tx = match pg_begin_try(pg) {
+        Result::Ok(t) => t,
+        Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
+
+    let existe_doc = match pg_tx_query_doc_try(tx, "SELECT id FROM pets WHERE id = $1", [id]) {
+        Result::Ok(d) => d,
+        Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
+    if jdoc_len(existe_doc) == 0 {
+        return CmdResult::CmdErr(404, ApiError { error: "pet_not_found" })
+    }
+
+    match pg_tx_exec_try(tx, "DELETE FROM pets WHERE id = $1", [id]) {
+        Result::Ok(_) => {},
+        Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
+    let del_info = DeletePetResult { deleted: true, id: id }
+    let sql_outbox = "INSERT INTO outbox_events (event_type, aggregate_id, payload_json, published) VALUES ($1, $2, $3, FALSE)"
+    match pg_tx_exec_try(tx, sql_outbox, ["PET_DELETED", id, json_encode(del_info)]) {
+        Result::Ok(_) => {},
+        Result::Err(err) => { return cmd_from_driver_err(err) }
+    }
+
+    return match pg_commit_try(tx) {
+        Result::Ok(_) => CmdResult::CmdDeleted(del_info),
+        Result::Err(err) => cmd_from_driver_err(err)
     }
 }
 
 impl CommandStorePets for RepoPostgresOutbox {
     /// Registra o actualiza una mascota y emite `PET_UPSERTED` en la misma `unique PgTx`.
-    fn registrar_mascota(borrow self: Self, id: String, borrow doc: JsonDoc) -> CmdResult {
-        if not jdoc_has_all(doc, ["name", "category", "price_cents"]) {
-            return CmdResult::CmdErr(400, ApiError { error: "missing_required_fields" })
-        }
-
-        let name = jdoc_str(doc, "name")
-        let category = jdoc_str(doc, "category")
-        let breed = jdoc_str_or(doc, "breed", "")
-        let age_months = max(jdoc_int_or(doc, "age_months", 0), 0)
-        let price_cents = jdoc_int(doc, "price_cents")
-        let status = jdoc_str_or(doc, "status", "available")
-        let description = jdoc_str_or(doc, "description", "")
-        let photo_url = jdoc_str_or(doc, "photo_url", "")
-        let photo_mime = jdoc_str_or(doc, "photo_mime", "")
-        let photo_bytes = max(jdoc_int_or(doc, "photo_bytes", 0), 0)
-
-        let tx = pg_begin(self.pg)
-
-        let sql_insert = "INSERT INTO pets (id, name, category, breed, age_months, price_cents, status, description, photo_url, photo_mime, photo_bytes) VALUES ($1, $2, $3, $4, CAST($5 AS INTEGER), CAST($6 AS BIGINT), $7, $8, $9, $10, CAST($11 AS INTEGER)) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, category = EXCLUDED.category, breed = EXCLUDED.breed, age_months = EXCLUDED.age_months, price_cents = EXCLUDED.price_cents, status = EXCLUDED.status, description = EXCLUDED.description"
-        let tx = pg_tx_exec(tx, sql_insert, [
-            id,
-            name,
-            category,
-            breed,
-            to_string(age_months),
-            to_string(price_cents),
-            status,
-            description,
-            photo_url,
-            photo_mime,
-            to_string(photo_bytes)
-        ])
-
-        // Si las invariantes de dominio fallan, salimos temprano SIN llamar a pg_rollback:
-        // Perceus inyecta Drop(tx) y revierte en PostgreSQL tanto la fila como la transacción.
-        if (name.length == 0) or (price_cents <= 0) {
-            let _ = metric_inc("petshop_perceus_rollbacks_total", 1)
-            return CmdResult::CmdErr(400, ApiError { error: "invalid_domain_price_or_name_rolled_back" })
-        }
-
-        let entidad = Mascota {
-            id: id,
-            name: validar_nombre_dominio(name),
-            category: category,
-            breed: breed,
-            age_months: age_months,
-            price_cents: validar_precio_dominio(price_cents),
-            status: status,
-            description: description,
-            photo_url: photo_url,
-            photo_mime: photo_mime,
-            photo_bytes: photo_bytes
-        }
-        let payload = serializar_mascota_vista(entidad)
-
-        let sql_outbox = "INSERT INTO outbox_events (event_type, aggregate_id, payload_json, published) VALUES ($1, $2, $3, FALSE)"
-        let tx = pg_tx_exec(tx, sql_outbox, ["PET_UPSERTED", id, payload])
-
-        return match pg_commit(tx) {
-            PgCommitResult::Ok(_) => CmdResult::CmdOk(201, entidad),
-            PgCommitResult::Err(_) => CmdResult::CmdErr(500, ApiError { error: "pg_commit_failed" })
-        }
+    fn registrar_mascota(self: Self, id: String, borrow doc: JsonDoc) -> CmdResult {
+        return pg_registrar_mascota(self.pg, id, doc)
     }
 
     /// Actualiza una mascota existente preservando sus metadatos de foto actuales.
-    fn actualizar_mascota(borrow self: Self, id: String, borrow doc: JsonDoc) -> CmdResult {
-        if not jdoc_has_all(doc, ["name", "category", "price_cents"]) {
-            return CmdResult::CmdErr(400, ApiError { error: "missing_required_fields" })
-        }
-
-        let name = jdoc_str(doc, "name")
-        let category = jdoc_str(doc, "category")
-        let breed = jdoc_str_or(doc, "breed", "")
-        let age_months = max(jdoc_int_or(doc, "age_months", 0), 0)
-        let price_cents = jdoc_int(doc, "price_cents")
-        let status = jdoc_str_or(doc, "status", "available")
-        let description = jdoc_str_or(doc, "description", "")
-
-        if (name.length == 0) or (price_cents <= 0) {
-            let _ = metric_inc("petshop_perceus_rollbacks_total", 1)
-            return CmdResult::CmdErr(400, ApiError { error: "invalid_domain_price_or_name_rolled_back" })
-        }
-
-        let tx = pg_begin(self.pg)
-
-        let existe_doc = pg_tx_query_doc(
-            tx,
-            "SELECT id, photo_url, photo_mime, photo_bytes FROM pets WHERE id = $1",
-            [id]
-        )
-        if jdoc_len(existe_doc) == 0 {
-            return CmdResult::CmdErr(404, ApiError { error: "pet_not_found" })
-        }
-        let cur_row = jdoc_at(existe_doc, 0)
-        let photo_url = jdoc_str_or(cur_row, "photo_url", "")
-        let photo_mime = jdoc_str_or(cur_row, "photo_mime", "")
-        let photo_bytes = jdoc_int_or(cur_row, "photo_bytes", 0)
-
-        let sql_upd = "UPDATE pets SET name = $2, category = $3, breed = $4, age_months = CAST($5 AS INTEGER), price_cents = CAST($6 AS BIGINT), status = $7, description = $8 WHERE id = $1"
-        let tx = pg_tx_exec(tx, sql_upd, [
-            id,
-            name,
-            category,
-            breed,
-            to_string(age_months),
-            to_string(price_cents),
-            status,
-            description
-        ])
-
-        let entidad = Mascota {
-            id: id,
-            name: validar_nombre_dominio(name),
-            category: category,
-            breed: breed,
-            age_months: age_months,
-            price_cents: validar_precio_dominio(price_cents),
-            status: status,
-            description: description,
-            photo_url: photo_url,
-            photo_mime: photo_mime,
-            photo_bytes: photo_bytes
-        }
-        let payload = serializar_mascota_vista(entidad)
-
-        let sql_outbox = "INSERT INTO outbox_events (event_type, aggregate_id, payload_json, published) VALUES ($1, $2, $3, FALSE)"
-        let tx = pg_tx_exec(tx, sql_outbox, ["PET_UPSERTED", id, payload])
-
-        return match pg_commit(tx) {
-            PgCommitResult::Ok(_) => CmdResult::CmdOk(200, entidad),
-            PgCommitResult::Err(_) => CmdResult::CmdErr(500, ApiError { error: "pg_commit_failed" })
-        }
+    fn actualizar_mascota(self: Self, id: String, borrow doc: JsonDoc) -> CmdResult {
+        return pg_actualizar_mascota(self.pg, id, doc)
     }
 
     /// Elimina una mascota y publica `PET_DELETED` en `outbox_events` dentro de la misma `unique PgTx`.
-    fn eliminar_mascota(borrow self: Self, id: String) -> CmdResult {
-        let tx = pg_begin(self.pg)
-
-        let existe_doc = pg_tx_query_doc(tx, "SELECT id FROM pets WHERE id = $1", [id])
-        if jdoc_len(existe_doc) == 0 {
-            return CmdResult::CmdErr(404, ApiError { error: "pet_not_found" })
-        }
-
-        let tx = pg_tx_exec(tx, "DELETE FROM pets WHERE id = $1", [id])
-        let del_info = DeletePetResult { deleted: true, id: id }
-        let sql_outbox = "INSERT INTO outbox_events (event_type, aggregate_id, payload_json, published) VALUES ($1, $2, $3, FALSE)"
-        let tx = pg_tx_exec(tx, sql_outbox, ["PET_DELETED", id, json_encode(del_info)])
-
-        return match pg_commit(tx) {
-            PgCommitResult::Ok(_) => CmdResult::CmdDeleted(del_info),
-            PgCommitResult::Err(_) => CmdResult::CmdErr(500, ApiError { error: "pg_commit_failed" })
-        }
+    fn eliminar_mascota(self: Self, id: String) -> CmdResult {
+        return pg_eliminar_mascota(self.pg, id)
     }
 }
