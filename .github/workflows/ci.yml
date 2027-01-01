@@ -113,10 +113,8 @@ jobs:
           --allow-net 127.0.0.1:5432,127.0.0.1:27017,127.0.0.1:*
           pet_shop/e2e_verify.nk
 
-      - name: Run PetShop native unit & enterprise tests
-        run: |
-          nokymac test pet_shop/petshop_test.nk
-          nokymac test pet_shop/enterprise_v1.nk
+      - name: Run PetShop native unit & contract tests
+        run: nokymac test pet_shop/petshop_test.nk
 
       - name: Verify Ed25519 Signed Packages & Native AOT (-O3)
         run: |

@@ -125,7 +125,7 @@ Every HTTP endpoint exposed to the Frontend SPA and external AI Agents is indexe
   - **Fail-closed `staging`/`prod` secrets:** Defaults to `NOKYMA_STAGE="prod"` and aborts startup if `PG_PASS` or `API_SECRET` uses demo/placeholder values.
 
 ### 4.7. [`petshop_test.nk`](https://github.com/nokyma-lang/nokyma-examples/blob/main/pet_shop/petshop_test.nk) & [`e2e_verify.nk`](https://github.com/nokyma-lang/nokyma-examples/blob/main/pet_shop/e2e_verify.nk) — Fast Unit Suite + Live E2E Verifier
-- **`petshop_test.nk`:** 5 native `test "..."` blocks running in `<70ms` with 0 databases (domain refinements + `s with { ... }` functional struct updates, route normalization + SVG rejection, exact ISO 4217 FX math, `clock_fixed` JWT HS256 RBAC, and MCP catalog).
+- **`petshop_test.nk`:** 6 native `test "..."` blocks running in `<75ms` with 0 databases (domain refinements + `s with { ... }` functional struct updates, route normalization + SVG rejection, exact ISO 4217 FX math, `clock_fixed` JWT HS256 RBAC, MCP catalog, and enterprise `RequestContext` + cumulative i18n `Validation` + generic `Page[T]`).
 - **`e2e_verify.nk`:** Runs against real PostgreSQL 16 + MongoDB 7 containers in CI to prove full CRUD, Perceus rollback on invalid price, Outbox relay separation (`auto_relay = false`), and JWT RBAC end-to-end.
 
 ### 4.8. [`petshop_perms.baseline.json`](https://github.com/nokyma-lang/nokyma-examples/blob/main/pet_shop/petshop_perms.baseline.json) — CI Capability-Escalation Gate

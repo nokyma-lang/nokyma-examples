@@ -4,6 +4,9 @@
 // with zero external database dependencies.
 
 import "handlers.nk"
+import "std/collections.nk"
+import "std/context.nk"
+import "std/validation.nk"
 
 test "Domain invariants, functional struct update (with), and canonical JSON encoding" {
     assert(validar_precio_dominio(9500) == 9500, "positive price_cents passes PrecioMascota refinement")
@@ -75,4 +78,22 @@ test "MCP tool catalog exposes all 4 PetShop tools with JSON schemas" {
     assert(tools[1].name == "petshop_get_pet", "tool 1 is petshop_get_pet")
     assert(tools[2].name == "petshop_quote_currency", "tool 2 is petshop_quote_currency")
     assert(tools[3].name == "petshop_system_status", "tool 3 is petshop_system_status")
+}
+
+test "Enterprise stdlib integration: RequestContext, cumulative i18n Validation & Page[T]" {
+    let ctx = req_ctx_new("tr-pet-1", "es-ES,es;q=0.9", "POST", "/pets")
+    let authed = req_ctx_with_principal(ctx, "admin-1", "ADMIN")
+    assert(authed.trace_id == "tr-pet-1" and authed.principal_sub == "admin-1", "RequestContext binds principal")
+
+    let v = val_new()
+    let v = val_check(v, "name", "A".length >= 2, "LENGTH_RANGE")
+    let v = val_check(v, "email", str_is_email("not-an-email"), "INVALID_EMAIL")
+    let v = val_check(v, "price_cents", 0 > 0, "MIN_VALUE")
+    assert(not val_is_ok(v), "invalid payload fails cumulative validation")
+    let err_es = val_errors_json_i18n(v, "es")
+    assert(str_contains(err_es, "INVALID_EMAIL") and str_contains(err_es, "MIN_VALUE"), "all field errors collected")
+
+    let filtered: List[String] = list_filter(["Luna", "Max", "Bartholomew", "Kira"], (n: String) => n.length <= 5)
+    let page = Page { items: filtered, total: filtered.length, page: 1, page_size: 10 }
+    assert(page.total == 3 and first_or(page.items, "none") == "Luna", "generic Page[String] pagination works")
 }

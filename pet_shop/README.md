@@ -47,7 +47,7 @@ Alimentado por Prometheus `v3.2.1` (`http://localhost:9090`) raspando `/metrics`
 | [`mcp_tools.nk`](mcp_tools.nk) | Catálogo y dispatcher MCP `2026-07-28` (`petshop_mcp_tools`, `dispatch_petshop_mcp`) y mapa FX exacto ISO 4217 (`tasa_desde_eur`). Separado de `handlers.nk` para lectura/extensión directa por agentes. |
 | [`handlers.nk`](handlers.nk) | Enrutador HTTP/1.1 REST con **Tabla de Endpoints del Frontend** en cabecera + `POST/GET/DELETE /pets/:id/photo` (`FsCap`) + delegación a `mcp_tools.nk` + `GET /metrics` + `GET /admin/traces` + JWT HS256/RBAC + i18n (`fs_i18n`). |
 | [`server.nk`](server.nk) | Raíz de composición P0-1 (`fn main(root_env, root_fs, root_net, clk, rng)`): atenuación mínima (`env_narrow`, `fs_readonly(fs_narrow(...))`, `net_narrow`), secretos fail-closed fuera de `dev` y seed automático en `dev`. |
-| [`petshop_test.nk`](petshop_test.nk) | Suite nativa de 5 tests unitarios y de contrato (`nokymac test pet_shop/petshop_test.nk`, `<70ms`, 0 BD): refinamientos, `s with { ... }`, rutas/MIME, FX ISO 4217, JWT RBAC y catálogo MCP. |
+| [`petshop_test.nk`](petshop_test.nk) | Suite nativa de 6 tests unitarios y de contrato (`nokymac test pet_shop/petshop_test.nk`, `<75ms`, 0 BD): refinamientos, `s with { ... }`, rutas/MIME, FX ISO 4217, JWT RBAC, catálogo MCP y `std/context`+`std/validation`+`Page[T]`. |
 | [`petshop_perms.baseline.json`](petshop_perms.baseline.json) | Manifiesto estático de capacidades verificado en CI (`nokymac perms pet_shop/server.nk --fail-on-escalation`). |
 | [`e2e_verify.nk`](e2e_verify.nk) | Suite End-to-End automatizada contra PostgreSQL 16 + MongoDB 7 (CRUD, `/metrics`, `/mcp`, `415` SVG / `200` PNG, RBAC `401`/`403`, `ROLLBACK` Perceus y CQRS). |
 | [`web/`](web/) | Interfaz Web oficial ([`index.html`](web/index.html), [`app.css`](web/app.css), [`app.js`](web/app.js), [`i18n.js`](web/i18n.js)) y proxy Nginx ([`nginx.conf`](web/nginx.conf)). |
@@ -88,5 +88,5 @@ docker compose up -d --build
 
 ```bash
 nokymac run pet_shop/e2e_verify.nk
-nokymac test pet_shop/enterprise_v1.nk
+nokymac test pet_shop/petshop_test.nk
 ```
