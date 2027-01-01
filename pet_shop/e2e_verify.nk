@@ -4,7 +4,7 @@
 
 import "handlers.nk"
 
-task loop_servidor_e2e(srv: HttpListener, pg: PgCap, mongo: MongoCap, fs_photos: FsCap, secreto: String, clk: ClockCap) {
+task loop_servidor_e2e(srv: HttpListener, pg: PgCap, mongo: MongoCap, fs_photos: FsCap, fs_i18n: FsCap, secreto: String, clk: ClockCap) {
     let repo_cmd = RepoPostgresOutbox { pg: pg }
     let vista_qry = VistaMongoPets { mongo: mongo }
     let traces_kv = kv_open()
@@ -12,7 +12,7 @@ task loop_servidor_e2e(srv: HttpListener, pg: PgCap, mongo: MongoCap, fs_photos:
     let mut activo = true
     while activo {
         // auto_relay = false para demostrar la separación física PG Write -> Outbox Relay -> Mongo CQRS Read
-        activo = atender_peticion_rest(srv, repo_cmd, vista_qry, fs_photos, traces_kv, rng, secreto, clk, "dev", false, 50)
+        activo = atender_peticion_rest(srv, repo_cmd, vista_qry, fs_photos, fs_i18n, traces_kv, rng, secreto, clk, "dev", false, 50)
     }
 }
 
@@ -46,8 +46,8 @@ fn extraer_jwt_login(res: HttpResult, label: String) -> String {
     }
 }
 
-fn main() -> String {
-    let env = env_sandbox(["PG_ENDPOINT", "PG_USER", "PG_PASS", "PG_DB", "MONGO_ENDPOINT", "MONGO_DB", "MONGO_USER", "MONGO_PASSWORD", "MONGO_AUTH_DB"])
+fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap) -> String {
+    let env = env_narrow(root_env, ["PG_ENDPOINT", "PG_USER", "PG_PASS", "PG_DB", "MONGO_ENDPOINT", "MONGO_DB", "MONGO_USER", "MONGO_PASSWORD", "MONGO_AUTH_DB"])
     let pg_ep = env_get_or(env, "PG_ENDPOINT", "127.0.0.1:5432")
     let pg_user = env_get_or(env, "PG_USER", "nokyma")
     let pg_pass = env_get_or(env, "PG_PASS", "nokyma_secret_pg_password")
@@ -55,7 +55,7 @@ fn main() -> String {
     let mongo_ep = env_get_or(env, "MONGO_ENDPOINT", "127.0.0.1:27017")
     let mongo_db = env_get_or(env, "MONGO_DB", "petshop_cqrs_e2e")
 
-    let net = net_sandbox([pg_ep, mongo_ep, "127.0.0.1:*"])
+    let net = net_narrow(root_net, [pg_ep, mongo_ep, "127.0.0.1:*"])
     let pg = pg_connect(net, pg_ep, pg_user, pg_pass, pg_db)
     let mongo = mongo_connect(net, mongo_ep, mongo_db)
     let _ = init_pg_schema(pg)
@@ -67,7 +67,8 @@ fn main() -> String {
     let _ = mongo_delete_one(mongo, "pets_view", "pet-luna")
     let _ = mongo_delete_one(mongo, "pets_view", "pet-ghost")
 
-    let fs_photos = fs_sandbox("pet_shop/data/e2e_photos")
+    let fs_photos = fs_narrow(root_fs, "pet_shop/data/e2e_photos")
+    let fs_i18n = fs_readonly(fs_narrow(root_fs, "pet_shop/i18n"))
     let secreto = "e2e-jwt-hs256-petshop-secret-key"
     let clk = clock_fixed(1770000000000)
     let srv = http_listen(net, "127.0.0.1:0")
@@ -76,7 +77,7 @@ fn main() -> String {
     let mut resumen = ""
 
     sync {
-        spawn loop_servidor_e2e(srv, pg, mongo, fs_photos, secreto, clk)
+        spawn loop_servidor_e2e(srv, pg, mongo, fs_photos, fs_i18n, secreto, clk)
 
         // 1. Healthcheck, /metrics Prometheus v3, /mcp tools/list y lectura anónima pública (200)
         let r_health = http_get(net, base_url + "/health") |> extraer_http

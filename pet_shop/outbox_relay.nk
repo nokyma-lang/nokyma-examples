@@ -19,11 +19,10 @@ impl QueryViewPets for VistaMongoPets {
 
 /// Drena hasta `batch_size` eventos pendientes de `outbox_events` en 3 fases sin retener locks PG durante I/O remoto,
 /// emitiendo métricas Prometheus v3 (`petshop_outbox_events_total`, `petshop_outbox_relay_duration_ms`).
-fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, batch_size: Int) -> Int
+fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, clk: ClockCap, batch_size: Int) -> Int
     requires batch_size > 0
     ensures result >= 0
 {
-    let clk = clock_system()
     let t0 = clock_now_ms(clk)
 
     // Fase 1: Claim corto en PostgreSQL (sin llamadas remotas dentro de la transacción)
@@ -103,8 +102,8 @@ fn procesar_outbox_batch_sized(pg: PgCap, mongo: MongoCap, batch_size: Int) -> I
 }
 
 /// Drena hasta 50 eventos pendientes de `outbox_events` (wrapper por defecto).
-fn procesar_outbox_batch(pg: PgCap, mongo: MongoCap) -> Int
+fn procesar_outbox_batch(pg: PgCap, mongo: MongoCap, clk: ClockCap) -> Int
     ensures result >= 0
 {
-    return procesar_outbox_batch_sized(pg, mongo, 50)
+    return procesar_outbox_batch_sized(pg, mongo, clk, 50)
 }

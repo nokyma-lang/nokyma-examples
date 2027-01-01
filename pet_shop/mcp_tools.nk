@@ -1,0 +1,151 @@
+// MCP (Model Context Protocol 2026-07-28) Tool Catalog & Dispatcher for PetShop CQRS.
+// Separated from `handlers.nk` so AI agents and developers can inspect or extend
+// PetShop's MCP tool surface without wading through HTTP REST routing logic.
+
+import "std/mcp.nk"
+import "std/observability.nk"
+import "domain.nk"
+import "create_pet.nk"
+import "outbox_relay.nk"
+
+/// Parses a `COUNT(*) AS cnt` or `COALESCE(SUM(...), 0) AS cnt` row from `pg_query_doc`.
+fn extraer_pg_count(borrow doc: JsonDoc) -> Int {
+    if jdoc_len(doc) == 0 {
+        return 0
+    }
+    let row = jdoc_at(doc, 0)
+    return jdoc_int_or(row, "cnt", 0)
+}
+
+/// Returns deterministic ISO 4217 FX rate from EUR using native `Map[String, String]` (zero Float drift).
+fn tasa_desde_eur(currency: String) -> String {
+    let rates = map_new()
+        |> map_set("USD", "1.08")
+        |> map_set("GBP", "0.85")
+        |> map_set("JPY", "162.5")
+        |> map_set("MXN", "21.40")
+        |> map_set("BRL", "6.15")
+        |> map_set("INR", "90.50")
+        |> map_set("CHF", "0.94")
+        |> map_set("CNY", "7.85")
+    return map_get_or(rates, currency, "1.0")
+}
+
+/// Builds the catalog of live MCP tools exposed at `POST /mcp`.
+fn petshop_mcp_tools() -> List[McpTool] {
+    return [
+        McpTool {
+            name: "petshop_list_catalog",
+            description: "Lists companion animals from the MongoDB CQRS read view, optionally filtered by category.",
+            input_schema_json: "{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\",\"description\":\"all|cat|dog|bird|rabbit|other\"}}}"
+        },
+        McpTool {
+            name: "petshop_get_pet",
+            description: "Fetches a single pet profile and photo metadata by id from the CQRS read view.",
+            input_schema_json: "{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"}}}"
+        },
+        McpTool {
+            name: "petshop_quote_currency",
+            description: "Computes an exact integer ISO 4217 multi-currency quote for a pet without Float drift.",
+            input_schema_json: "{\"type\":\"object\",\"required\":[\"id\",\"currency\"],\"properties\":{\"id\":{\"type\":\"string\"},\"currency\":{\"type\":\"string\"}}}"
+        },
+        McpTool {
+            name: "petshop_system_status",
+            description: "Returns live CQRS sync counts (PostgreSQL vs MongoDB), outbox backlog, and FsCap photo totals.",
+            input_schema_json: "{\"type\":\"object\",\"properties\":{}}"
+        }
+    ]
+}
+
+/// Dispatches a JSON-RPC 2.0 MCP request (`POST /mcp`) against PetShop's read/write capabilities.
+fn dispatch_petshop_mcp(
+    cuerpo: String,
+    repo_cmd: RepoPostgresOutbox,
+    vista_qry: VistaMongoPets,
+    stage: String
+) -> String {
+    let tools = petshop_mcp_tools()
+    let rpc_method = if json_valid(cuerpo) and json_has_key(cuerpo, "method") {
+        json_get_str(cuerpo, "method")
+    } else {
+        "invalid"
+    }
+    let handler = (tool_name: String, args_json: String) => {
+        if tool_name == "petshop_list_catalog" {
+            let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
+            return Result::Ok(vista_qry.listar_catalogo())
+        }
+        if tool_name == "petshop_get_pet" {
+            let pid = if json_has_key(args_json, "id") { json_get_str(args_json, "id") } else { "" }
+            let doc = if pid.length > 0 { vista_qry.obtener_por_id(pid) } else { "" }
+            if doc.length == 0 {
+                let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "not_found"), 1)
+                return Result::Err("pet_not_found: " + pid)
+            }
+            let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
+            return Result::Ok(doc)
+        }
+        if tool_name == "petshop_quote_currency" {
+            let pid = if json_has_key(args_json, "id") { json_get_str(args_json, "id") } else { "" }
+            let cur = if json_has_key(args_json, "currency") { json_get_str(args_json, "currency") } else { "EUR" }
+            let doc_raw = if pid.length > 0 { vista_qry.obtener_por_id(pid) } else { "" }
+            if doc_raw.length == 0 {
+                let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "not_found"), 1)
+                return Result::Err("pet_not_found: " + pid)
+            }
+            match json_parse(doc_raw) {
+                JsonParseResult::JsonOk(pdoc) => {
+                    let base_minor = jdoc_int(pdoc, "price_cents")
+                    let base_eur = money_from_minor(base_minor, "EUR")
+                    let converted = money_convert(base_eur, tasa_desde_eur(cur), cur)
+                    let formatted = money_format("en", converted, "symbol")
+                    let _ = metric_inc_labeled("petshop_fx_quotes_total", obs_labels1("currency", money_currency(converted)), 1)
+                    let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
+                    return Result::Ok(json_encode(PetQuote {
+                        id: pid,
+                        price_cents: base_minor,
+                        currency: money_currency(converted),
+                        formatted: formatted,
+                        locale: "en"
+                    }))
+                },
+                JsonParseResult::JsonInvalid(_) => {
+                    return Result::Err("corrupt_pet_document")
+                }
+            }
+        }
+        if tool_name == "petshop_system_status" {
+            let pg_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets", []))
+            let ob_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status != 'DLQ'", []))
+            let dlq_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_dlq", []))
+            let ph_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets WHERE photo_bytes > 0", []))
+            let ph_bytes = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COALESCE(SUM(photo_bytes), 0) AS cnt FROM pets", []))
+            let mraw = vista_qry.listar_catalogo()
+            let mcnt = match json_parse(mraw) {
+                JsonParseResult::JsonOk(md) => jdoc_len(md),
+                JsonParseResult::JsonInvalid(_) => 0
+            }
+            let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
+            return Result::Ok(json_encode(AdminStats {
+                pets_pg: pg_cnt,
+                pets_view: mcnt,
+                outbox_pending: ob_cnt,
+                outbox_dlq: dlq_cnt,
+                photos_stored: ph_cnt,
+                photos_bytes: ph_bytes,
+                stage: stage
+            }))
+        }
+        let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "unknown"), 1)
+        return Result::Err("unknown_tool: " + tool_name)
+    }
+
+    if rpc_method != "tools/call" {
+        let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", rpc_method, "tool", "none", "outcome", "ok"), 1)
+    }
+    let rpc_resp = mcp_dispatch_jsonrpc("nokyma-petshop-mcp", "0.10.0-beta.2", tools, cuerpo, handler)
+    if rpc_resp.length > 0 {
+        return rpc_resp
+    }
+    return "{\"ok\":true}"
+}

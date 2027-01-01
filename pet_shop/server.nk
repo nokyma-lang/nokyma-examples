@@ -72,7 +72,9 @@ fn seed_one_pet(
 fn seed_demo_pets_if_empty(
     repo_cmd: RepoPostgresOutbox,
     mongo: MongoCap,
+    fs_seed: FsCap,
     fs_photos: FsCap,
+    clk: ClockCap,
     stage: String,
     batch_size: Int
 ) -> Int {
@@ -83,18 +85,18 @@ fn seed_demo_pets_if_empty(
     if existing > 0 {
         return 0
     }
-    let fs_seed = fs_readonly(fs_sandbox("pet_shop/seed_photos"))
     seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-luna", "Luna", "cat", "British Shorthair", 14, 9500, "available", "Calm, affectionate indoor cat who loves sunny windowsills.", "luna.jpg")
     seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-max", "Max", "dog", "Golden Retriever", 18, 14500, "available", "Friendly, vaccinated retriever puppy trained on basic commands.", "max.jpg")
     seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-kiwi", "Kiwi", "bird", "Green-Cheek Conure", 10, 6800, "available", "Playful hand-raised parrot with a gentle temperament.", "kiwi.webp")
     seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-coco", "Coco", "rabbit", "Holland Lop", 8, 5200, "reserved", "Curious dwarf lop bunny accustomed to gentle handling.", "coco.webp")
     seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-bella", "Bella", "dog", "Border Collie", 24, 16000, "available", "Energetic, intelligent herding dog ready for active families.", "bella.jpg")
     seed_one_pet(repo_cmd, fs_seed, fs_photos, "pet-mochi", "Mochi", "cat", "Scottish Fold", 12, 11000, "available", "Sweet-natured fold-ear kitten with plush cream coat.", "mochi.png")
-    return procesar_outbox_batch_sized(repo_cmd.pg, mongo, batch_size)
+    return procesar_outbox_batch_sized(repo_cmd.pg, mongo, clk, batch_size)
 }
 
-fn main() -> String {
-    let env = env_sandbox([
+fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap, clk: ClockCap, rng: RandCap) -> String {
+    // P0-1 Zero Ambient Authority: narrow root capabilities to the exact keys, paths, and sockets needed
+    let env = env_narrow(root_env, [
         "PORT",
         "NOKYMA_STAGE",
         "NOKYMA_CONFIG_DIR",
@@ -118,8 +120,10 @@ fn main() -> String {
     let stage = env_get_or(env, "NOKYMA_STAGE", "prod")
     let cfg_dir = env_get_or(env, "NOKYMA_CONFIG_DIR", "pet_shop/config")
     let photos_dir = env_get_or(env, "PHOTOS_DIR", "pet_shop/data/photos")
-    let fs_cfg = fs_readonly(fs_sandbox(cfg_dir))
-    let fs_photos = fs_sandbox(photos_dir)
+    let fs_cfg = fs_readonly(fs_narrow(root_fs, cfg_dir))
+    let fs_photos = fs_narrow(root_fs, photos_dir)
+    let fs_i18n = fs_readonly(fs_narrow(root_fs, "pet_shop/i18n"))
+    let fs_seed = fs_readonly(fs_narrow(root_fs, "pet_shop/seed_photos"))
     let cfg = config_load(fs_cfg, env, stage)
 
     let pg_ep = config_str(cfg, "postgres.endpoint")
@@ -149,25 +153,23 @@ fn main() -> String {
     let secreto = if raw_secret.length > 0 { raw_secret } else { "nokyma-petshop-hmac-secret-2026" }
 
     // Cero autoridad ambiental: NetCap autoriza únicamente los 3 sockets exactos del stage activo
-    let net = net_sandbox([pg_ep, mongo_ep, bind_addr])
+    let net = net_narrow(root_net, [pg_ep, mongo_ep, bind_addr])
     let pg = pg_connect(net, pg_ep, pg_user, pg_pass, pg_db)
     let mongo = mongo_connect(net, mongo_ep, mongo_db)
     let _ = init_pg_schema(pg)
 
     let repo_cmd = RepoPostgresOutbox { pg: pg }
     let vista_qry = VistaMongoPets { mongo: mongo }
-    let seeded = seed_demo_pets_if_empty(repo_cmd, mongo, fs_photos, stage, batch_size)
-    let recuperados = procesar_outbox_batch_sized(pg, mongo, batch_size)
+    let seeded = seed_demo_pets_if_empty(repo_cmd, mongo, fs_seed, fs_photos, clk, stage, batch_size)
+    let recuperados = procesar_outbox_batch_sized(pg, mongo, clk, batch_size)
     refrescar_gauges_prometheus(repo_cmd, vista_qry)
 
     let traces_kv = kv_open()
-    let rng = rand_system()
-    let clk = clock_system()
     let srv = http_listen(net, bind_addr)
     let addr_real = http_listener_addr(srv)
 
     let stage_name = config_stage(cfg)
-    print("[PetShop CQRS v2.x stage={stage_name}] http://{addr_real} | PG={pg_ep} | Mongo={mongo_ep} | Photos={photos_dir} | Seeded={seeded} | Recuperados={recuperados}")
+    print("[PetShop CQRS v0.10.0-beta.2 stage={stage_name}] http://{addr_real} | PG={pg_ep} | Mongo={mongo_ep} | Photos={photos_dir} | Seeded={seeded} | Recuperados={recuperados}")
 
     let mut activo = true
     while activo {
@@ -176,6 +178,7 @@ fn main() -> String {
             repo_cmd,
             vista_qry,
             fs_photos,
+            fs_i18n,
             traces_kv,
             rng,
             secreto,

@@ -70,8 +70,8 @@ task serve_once(srv: HttpListener) {
     }
 }
 
-fn main() -> String {
-    let net = net_sandbox(["127.0.0.1:*"])
+fn main(root_net: NetCap) -> String {
+    let net = net_narrow(root_net, ["127.0.0.1:*"])
     let srv = http_listen(net, "127.0.0.1:0")
     let url = "http://" + http_listener_addr(srv) + "/items/sku-42?locale=es-ES"
     let mut out = ""

@@ -1,13 +1,15 @@
-# PetShop Full-Stack Showcase (`v0.10.0-beta.1` — Pre-1.0) — PostgreSQL 16 + Outbox + MongoDB 7 CQRS + Fotos `FsCap` + MCP + Prometheus v3 & Grafana
+# PetShop Full-Stack Reference App (`v0.10.0-beta.2` — Pre-1.0) — PostgreSQL 16 + Outbox + MongoDB 7 CQRS + Fotos `FsCap` + MCP `2026-07-28` + Prometheus v3 & Grafana
 
-Caso real de referencia escrito 100% en **Nokyma (`.nk`)** (imagen Docker fijada al binario release `v2.4.0` con verificación `SHA-256` hasta la modernización completa de Fase 64e en `v0.10.0-beta.2`; compilador activo en `nokyma@main` `v0.10.0-beta.1`), demostrando en un único stack `Docker Compose` las capacidades AI-First del lenguaje:
+> 📖 **Guía arquitectónica fichero a fichero:** Lee el recorrido completo en la Wiki: **[PetShop Reference Architecture & File-by-File Guide](https://github.com/nokyma-lang/nokyma-examples/wiki/PetShop-Architecture-and-File-by-File-Guide)** (mapa de endpoints del frontend, por qué evitamos capas hexagonales, política de tests y flujo seguro de evolución con agentes).
+
+Aplicación de referencia AI-First escrita 100% en **Nokyma (`.nk`)** sobre **`v0.10.0-beta.2`** (P0-1 *Zero Ambient Authority* con capacidades raíz atenuadas, gate CI `nokymac perms --fail-on-escalation`, tests nativos `<70ms` y Docker fijado al binario release `v0.10.0-beta.2` con verificación `SHA-256`):
 
 - **Web UI oficial en 8 idiomas (`http://localhost:8080`):** modo claro/oscuro, paleta Nokyma (`#0f766e`/`#14b8a6`), buscador y filtros en vivo, gestión visual de mascotas y fotografías, calculadora multi-divisa ISO 4217 y selector de rol en 1 clic (`Anonymous`, `USER`, `ADMIN`).
 - **Fotos binarias seguras confinadas en `FsCap` (`POST/GET/DELETE /pets/:id/photo`):** almacenamiento atómico en volumen persistente (`/app/data/photos`), límite de 2 MiB (`413`), verificación real de *magic bytes* (`image/jpeg`, `image/png`, `image/webp`; rechaza SVG/HTML/ejecutables con `415`), cabecera `X-Content-Type-Options: nosniff` y precarga automática en `dev` de 6 mascotas con fotos reales ([`seed_photos/`](seed_photos/)).
 - **Decodificación JSON tipada (`json_decode[T]`):** validadores `where` **no-abortantes** que devuelven errores estructurados `DecodeError { path, expected, found, message }` sin abortar el servidor.
-- **Servidor MCP vivo (`POST /mcp` vía `std/mcp.nk`):** JSON-RPC 2.0 real exponiendo 4 herramientas (`petshop_list_catalog`, `petshop_get_pet`, `petshop_quote_currency`, `petshop_system_status`).
+- **Servidor MCP vivo (`POST /mcp` vía [`mcp_tools.nk`](mcp_tools.nk) + `std/mcp.nk`):** JSON-RPC 2.0 (`2026-07-28`) exponiendo 4 herramientas (`petshop_list_catalog`, `petshop_get_pet`, `petshop_quote_currency`, `petshop_system_status`).
 - **Observabilidad de producción (Prometheus v3 + Grafana 11.5):** `GET /metrics` con 16 familias agrupadas con `# TYPE`, histogramas de latencia, inspector `GET /admin/traces`, simulador de ráfaga en vivo y tablero **Grafana pre-provisionado de 24 paneles** en `http://localhost:3000/d/nokyma-petshop`.
-- **Seguridad & consistencia CQRS:** PostgreSQL 16 (`SCRAM-SHA-256`, consultas parametrizadas `$1..$n`, `unique PgTx` con **`ROLLBACK` automático vía Perceus**), Transactional Outbox hacia MongoDB 7 (`OP_MSG` + `BSON`), JWT HS256 + RBAC (`std/auth.nk`), `ConfigCap` multi-stage (`dev`/`staging`/`prod`, fail-closed) y errores `401`/`403`/`415` localizados en 8 idiomas vía `Accept-Language`.
+- **Seguridad & consistencia CQRS:** PostgreSQL 16 (`SCRAM-SHA-256`, consultas parametrizadas `$1..$n`, `unique PgTx` con **`ROLLBACK` automático vía Perceus**), Transactional Outbox hacia MongoDB 7 (`OP_MSG` + `BSON`), JWT HS256 + RBAC (`std/auth.nk`), `ConfigCap` multi-stage (`dev`/`staging`/`prod`, fail-closed), `nokymac perms` CI gate y errores `401`/`403`/`415` localizados en 8 idiomas vía `Accept-Language`.
 
 ---
 
@@ -35,19 +37,22 @@ Alimentado por Prometheus `v3.2.1` (`http://localhost:9090`) raspando `/metrics`
 
 ---
 
-## Arquitectura Modular
+## Arquitectura Modular (Plana, AI-First, Cero Autoridad Ambiental)
 
 | Archivo | Rol y Perfil de Capacidades |
 | :--- | :--- |
-| [`domain.nk`](domain.nk) | Tipos refinados (`PrecioMascota` en céntimos enteros, `NombreMascota`), DTOs `json_decode[T]` (`PetInput`, `PhotoUploadInput`, `LoginInput`), structs REST (`Mascota`, `PhotoUploadResult`, `AdminStats`, `TraceEntry`, `PetQuote`) e interfaces `CommandStorePets` y `QueryViewPets`. |
-| [`create_pet.nk`](create_pet.nk) | Esquema SQL idempotente (incluyendo `breed`, `age_months`, `description`, `photo_*`) y `RepoPostgresOutbox` con `unique PgTx` + métrica `petshop_perceus_rollbacks_total`. |
-| [`outbox_relay.nk`](outbox_relay.nk) | Relay `procesar_outbox_batch_sized` (`pg_query_doc` + `jdoc_at` -> `MongoCap`) instrumentado con contadores e histograma de latencia Prometheus v3. |
-| [`handlers.nk`](handlers.nk) | Enrutador HTTP/1.1 REST + `POST/GET/DELETE /pets/:id/photo` (`FsCap`) + `POST /mcp` (`std/mcp.nk`) + `GET /metrics` + `GET /admin/traces` + JWT HS256/RBAC + i18n (`Accept-Language`). |
-| [`server.nk`](server.nk) | Arranque multi-stage (`ConfigCap` + `EnvCap` + `FsCap` + `RandCap` + `ClockCap`), fail-closed fuera de `dev` y precarga de 6 mascotas con fotos reales en `dev`. |
+| [`domain.nk`](domain.nk) | Tipos refinados (`PrecioMascota` en céntimos enteros, `NombreMascota`), DTOs `json_decode[T]` (`PetInput`, `PhotoUploadInput`, `LoginInput`), structs REST (`Mascota`, `PhotoUploadResult`, `AdminStats`, `TraceEntry`, `PetQuote`) e interfaces `CommandStorePets` y `QueryViewPets`. **0 capacidades I/O**. |
+| [`create_pet.nk`](create_pet.nk) | Esquema SQL idempotente y `RepoPostgresOutbox` con `unique PgTx` + rollback determinista Perceus + métrica `petshop_perceus_rollbacks_total`. |
+| [`outbox_relay.nk`](outbox_relay.nk) | Relay en 3 fases `procesar_outbox_batch_sized(pg, mongo, clk, batch_size)` (`FOR UPDATE SKIP LOCKED` -> `MongoCap` + DLQ) con `ClockCap` explícito e histograma Prometheus v3. |
+| [`mcp_tools.nk`](mcp_tools.nk) | Catálogo y dispatcher MCP `2026-07-28` (`petshop_mcp_tools`, `dispatch_petshop_mcp`) y mapa FX exacto ISO 4217 (`tasa_desde_eur`). Separado de `handlers.nk` para lectura/extensión directa por agentes. |
+| [`handlers.nk`](handlers.nk) | Enrutador HTTP/1.1 REST con **Tabla de Endpoints del Frontend** en cabecera + `POST/GET/DELETE /pets/:id/photo` (`FsCap`) + delegación a `mcp_tools.nk` + `GET /metrics` + `GET /admin/traces` + JWT HS256/RBAC + i18n (`fs_i18n`). |
+| [`server.nk`](server.nk) | Raíz de composición P0-1 (`fn main(root_env, root_fs, root_net, clk, rng)`): atenuación mínima (`env_narrow`, `fs_readonly(fs_narrow(...))`, `net_narrow`), secretos fail-closed fuera de `dev` y seed automático en `dev`. |
+| [`petshop_test.nk`](petshop_test.nk) | Suite nativa de 5 tests unitarios y de contrato (`nokymac test pet_shop/petshop_test.nk`, `<70ms`, 0 BD): refinamientos, `s with { ... }`, rutas/MIME, FX ISO 4217, JWT RBAC y catálogo MCP. |
+| [`petshop_perms.baseline.json`](petshop_perms.baseline.json) | Manifiesto estático de capacidades verificado en CI (`nokymac perms pet_shop/server.nk --fail-on-escalation`). |
+| [`e2e_verify.nk`](e2e_verify.nk) | Suite End-to-End automatizada contra PostgreSQL 16 + MongoDB 7 (CRUD, `/metrics`, `/mcp`, `415` SVG / `200` PNG, RBAC `401`/`403`, `ROLLBACK` Perceus y CQRS). |
 | [`web/`](web/) | Interfaz Web oficial ([`index.html`](web/index.html), [`app.css`](web/app.css), [`app.js`](web/app.js), [`i18n.js`](web/i18n.js)) y proxy Nginx ([`nginx.conf`](web/nginx.conf)). |
 | [`seed_photos/`](seed_photos/) | 6 fotografías reales de animales de compañía (`jpeg`, `png`, `webp`) precargadas en `dev`. |
 | [`config/`](config/) | Parametrización por entorno CI/CD: `default.json`, `dev.json`, `staging.json` y `prod.json`. |
-| [`e2e_verify.nk`](e2e_verify.nk) | Suite End-to-End automatizada contra PostgreSQL 16 + MongoDB 7 (CRUD, `/metrics`, `/mcp`, `415` SVG / `200` PNG, RBAC `401`/`403`, `ROLLBACK` Perceus y CQRS). |
 
 ---
 

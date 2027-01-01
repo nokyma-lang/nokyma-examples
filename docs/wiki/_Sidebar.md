@@ -1,5 +1,6 @@
 ### Nokyma Examples
 - [Home](Home)
+- [⭐ PetShop Reference App Guide](PetShop-Architecture-and-File-by-File-Guide)
 - [Examples Catalog & Status](Examples-Catalog-and-Status)
 - [Running Locally](Running-Locally)
 - [Known Limitations & Security](Known-Limitations)

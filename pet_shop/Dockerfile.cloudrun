@@ -6,9 +6,9 @@
 FROM debian:bookworm-slim
 
 ARG TARGETARCH
-ARG NOKYMA_VERSION=v2.4.0
-ARG NOKYMA_SHA256_AMD64=2184209ba6f361688dbff238247385c798d4bbdfc6c2d45c5e92e0121a069d43
-ARG NOKYMA_SHA256_ARM64=05768aa35bf1d5da799a5affc9c74414d22905dfc42bbd0728c5e5e31dc8bed8
+ARG NOKYMA_VERSION=v0.10.0-beta.2
+ARG NOKYMA_SHA256_AMD64=6e126e200d44d9b436db972afdda55b5cef349a6fc0a9134d3bf3ced5d707734
+ARG NOKYMA_SHA256_ARM64=dfc27830f2e20390b72c6323efd8dab33c2be51c7fe8419f0458e4ec368ad334
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl && \
@@ -41,4 +41,4 @@ ENV PHOTOS_DIR=/tmp/petshop-photos
 
 USER nokyma
 EXPOSE 8080
-ENTRYPOINT ["/usr/local/bin/nokymac", "run", "pet_shop/server.nk"]
+ENTRYPOINT ["/usr/local/bin/nokymac", "run", "--allow-env", "PORT,NOKYMA_STAGE,NOKYMA_CONFIG_DIR,PHOTOS_DIR,PG_USER,PG_DB,PG_PASS,API_SECRET,MONGO_USER,MONGO_PASSWORD,MONGO_AUTH_DB,NOKYMA_CFG__postgres__endpoint,NOKYMA_CFG__postgres__user,NOKYMA_CFG__postgres__database,NOKYMA_CFG__mongodb__endpoint,NOKYMA_CFG__http__bind_addr,NOKYMA_CFG__outbox__auto_relay", "--allow-fs", "/", "--allow-net", "0.0.0.0:8080,*:5432,*:27017", "--allow-clock", "--allow-rand", "pet_shop/server.nk"]

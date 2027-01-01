@@ -1,0 +1,78 @@
+// Dedicated Native Test Suite for PetShop CQRS (`nokymac test pet_shop/petshop_test.nk`).
+// Kept separate from business modules (`domain.nk`, `handlers.nk`, `mcp_tools.nk`) so production
+// code stays compact for humans & LLM context windows while pure unit/contract tests run in <50ms
+// with zero external database dependencies.
+
+import "handlers.nk"
+
+test "Domain invariants, functional struct update (with), and canonical JSON encoding" {
+    assert(validar_precio_dominio(9500) == 9500, "positive price_cents passes PrecioMascota refinement")
+    assert(validar_nombre_dominio("Luna") == "Luna", "non-empty name passes NombreMascota refinement")
+
+    let pet = Mascota {
+        id: "pet-luna",
+        name: "Luna",
+        category: "cat",
+        breed: "British Shorthair",
+        age_months: 14,
+        price_cents: 9500,
+        status: "available",
+        description: "Calm indoor cat",
+        photo_url: "/pets/pet-luna/photo",
+        photo_mime: "image/jpeg",
+        photo_bytes: 28100
+    }
+    // Immutable functional update (`with`): original `pet` stays unchanged
+    let adopted = pet with { status: "adopted", price_cents: 12000 }
+    assert(pet.status == "available" and pet.price_cents == 9500, "original struct remains immutable")
+    assert(adopted.status == "adopted" and adopted.price_cents == 12000, "updated struct reflects new fields")
+
+    let encoded = serializar_mascota_vista(adopted)
+    assert(str_contains(encoded, "\"status\":\"adopted\""), "canonical JSON contains updated status")
+    assert(str_contains(encoded, "\"price_cents\":12000"), "canonical JSON contains integer cents")
+}
+
+test "HTTP route metric normalization and safe MIME extension mapping" {
+    assert(normalizar_ruta_metricas("/pets/pet-luna/photo") == "/pets/:id/photo", "photo route normalized")
+    assert(normalizar_ruta_metricas("/pets/pet-luna/quote?currency=USD") == "/pets/:id/quote", "quote route normalized")
+    assert(normalizar_ruta_metricas("/pets/pet-luna") == "/pets/:id", "pet detail route normalized")
+    assert(normalizar_ruta_metricas("/health") == "/health", "health route preserved")
+    assert(normalizar_ruta_metricas("/mcp") == "/mcp", "mcp route preserved")
+
+    assert(ext_for_mime("image/jpeg") == "jpg", "jpeg -> jpg")
+    assert(ext_for_mime("image/png") == "png", "png -> png")
+    assert(ext_for_mime("image/webp") == "webp", "webp -> webp")
+    assert(ext_for_mime("image/svg+xml") == "", "SVG rejected to prevent XSS")
+}
+
+test "Exact ISO 4217 multi-currency FX conversion without Float drift" {
+    let base_eur = money_from_minor(10000, "EUR")
+    let usd = money_convert(base_eur, tasa_desde_eur("USD"), "USD")
+    let gbp = money_convert(base_eur, tasa_desde_eur("GBP"), "GBP")
+    let jpy = money_convert(base_eur, tasa_desde_eur("JPY"), "JPY")
+    assert(money_minor(usd) == 10800 and money_currency(usd) == "USD", "100.00 EUR -> 108.00 USD exact")
+    assert(money_minor(gbp) == 8500 and money_currency(gbp) == "GBP", "100.00 EUR -> 85.00 GBP exact")
+    assert(money_minor(jpy) == 16250 and money_currency(jpy) == "JPY", "100.00 EUR -> 16250 JPY exact")
+}
+
+test "JWT HS256 RBAC verification (401 unauth, 403 insufficient role, 200 authorized)" {
+    let clk = clock_fixed(1770000000000)
+    let secret = "unit-test-hs256-secret-key-2027"
+    let user_tok = jwt_sign_hs256(secret, "user@petshop.local", "USER", "pets:read", 3600, clk)
+    let admin_tok = jwt_sign_hs256(secret, "admin@petshop.local", "ADMIN", "pets:read,pets:write", 3600, clk)
+
+    assert(verificar_jwt_rbac("", secret, clk, "USER") == 401, "missing token -> 401")
+    assert(verificar_jwt_rbac("forged.jwt.sig", secret, clk, "USER") == 401, "forged token -> 401")
+    assert(verificar_jwt_rbac(user_tok, secret, clk, "USER") == 200, "USER token accesses USER route")
+    assert(verificar_jwt_rbac(user_tok, secret, clk, "ADMIN") == 403, "USER token denied on ADMIN route")
+    assert(verificar_jwt_rbac(admin_tok, secret, clk, "ADMIN") == 200, "ADMIN token accesses ADMIN route")
+}
+
+test "MCP tool catalog exposes all 4 PetShop tools with JSON schemas" {
+    let tools = petshop_mcp_tools()
+    assert(tools.length == 4, "PetShop exposes exactly 4 MCP tools")
+    assert(tools[0].name == "petshop_list_catalog", "tool 0 is petshop_list_catalog")
+    assert(tools[1].name == "petshop_get_pet", "tool 1 is petshop_get_pet")
+    assert(tools[2].name == "petshop_quote_currency", "tool 2 is petshop_quote_currency")
+    assert(tools[3].name == "petshop_system_status", "tool 3 is petshop_system_status")
+}

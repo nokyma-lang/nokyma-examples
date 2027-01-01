@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 env:
-  NOKYMA_VERSION: "v2.4.0"
+  NOKYMA_VERSION: "v0.10.0-beta.2"
 
 jobs:
   verify-examples:
@@ -70,6 +70,11 @@ jobs:
       - name: Check examples hygiene & documentation parity
         run: python3 scripts/check_examples_hygiene.py
 
+      - name: Enforce PetShop static capability manifest (zero privilege escalation)
+        run: |
+          nokymac check pet_shop/server.nk
+          nokymac perms pet_shop/server.nk --fail-on-escalation pet_shop/petshop_perms.baseline.json
+
       - name: Validate multi-stage PetShop configurations (dev, staging, prod)
         run: |
           nokymac check-config pet_shop/config dev
@@ -78,15 +83,17 @@ jobs:
 
       - name: Verify fail-closed secret rejection in prod stage
         run: |
-          if NOKYMA_STAGE=prod PG_PASS=nokyma_secret_pg_password API_SECRET=nokyma-petshop-hmac-secret-2026 nokymac run pet_shop/server.nk; then
+          PETSHOP_ENV="PORT,NOKYMA_STAGE,NOKYMA_CONFIG_DIR,PHOTOS_DIR,PG_USER,PG_DB,PG_PASS,API_SECRET,MONGO_USER,MONGO_PASSWORD,MONGO_AUTH_DB,NOKYMA_CFG__postgres__endpoint,NOKYMA_CFG__postgres__user,NOKYMA_CFG__postgres__database,NOKYMA_CFG__mongodb__endpoint,NOKYMA_CFG__http__bind_addr,NOKYMA_CFG__outbox__auto_relay"
+          PETSHOP_FLAGS="--allow-env ${PETSHOP_ENV} --allow-fs . --allow-net 127.0.0.1:5432,127.0.0.1:27017,0.0.0.0:8080,127.0.0.1:8080 --allow-clock --allow-rand"
+          if NOKYMA_STAGE=prod PG_PASS=nokyma_secret_pg_password API_SECRET=nokyma-petshop-hmac-secret-2026 nokymac run ${PETSHOP_FLAGS} pet_shop/server.nk; then
             echo "ERROR: prod stage accepted default example secrets!"
             exit 1
           fi
-          if NOKYMA_STAGE=prod PG_PASS=replace-with-strong-postgres-password API_SECRET=replace-with-strong-32-char-api-secret nokymac run pet_shop/server.nk; then
+          if NOKYMA_STAGE=prod PG_PASS=replace-with-strong-postgres-password API_SECRET=replace-with-strong-32-char-api-secret nokymac run ${PETSHOP_FLAGS} pet_shop/server.nk; then
             echo "ERROR: prod stage accepted .env.example placeholder secrets!"
             exit 1
           fi
-          if NOKYMA_STAGE=prod nokymac run pet_shop/server.nk; then
+          if NOKYMA_STAGE=prod nokymac run ${PETSHOP_FLAGS} pet_shop/server.nk; then
             echo "ERROR: prod stage started with empty secrets!"
             exit 1
           fi
@@ -99,10 +106,17 @@ jobs:
           MONGO_USER: nokyma
           MONGO_PASSWORD: nokyma_secret_mongo_password
           MONGO_AUTH_DB: admin
-        run: nokymac run pet_shop/e2e_verify.nk
+        run: >-
+          nokymac run
+          --allow-env PG_ENDPOINT,PG_USER,PG_PASS,PG_DB,MONGO_ENDPOINT,MONGO_DB,MONGO_USER,MONGO_PASSWORD,MONGO_AUTH_DB
+          --allow-fs .
+          --allow-net 127.0.0.1:5432,127.0.0.1:27017,127.0.0.1:*
+          pet_shop/e2e_verify.nk
 
-      - name: Run PetShop enterprise unit tests
-        run: nokymac test pet_shop/enterprise_v1.nk
+      - name: Run PetShop native unit & enterprise tests
+        run: |
+          nokymac test pet_shop/petshop_test.nk
+          nokymac test pet_shop/enterprise_v1.nk
 
       - name: Verify Ed25519 Signed Packages & Native AOT (-O3)
         run: |
@@ -121,15 +135,19 @@ jobs:
           for f in golden_crud/main.nk golden_tx/main.nk golden_validation/main.nk golden_workers/main.nk concurrency_pool/main.nk; do
             nokymac fmt --check "$f"
             nokymac check "$f"
-            nokymac run "$f"
           done
+          nokymac run --allow-net 127.0.0.1:* golden_crud/main.nk
+          nokymac run --allow-env PG_ENDPOINT,PG_USER,PG_PASS,PG_DB --allow-fs . --allow-net 127.0.0.1:5432 golden_tx/main.nk
+          nokymac run golden_validation/main.nk
+          nokymac run golden_workers/main.nk
+          nokymac run concurrency_pool/main.nk
 
       - name: Verify Polyglot MCP + A2A HTTP Showcase (Python 3 + Node/TS)
         run: |
           nokymac check mcp_a2a_polyglot/agent.nk
           nokymac test mcp_a2a_polyglot/agent.nk
           nokymac run mcp_a2a_polyglot/agent.nk
-          nokymac mcp-serve mcp_a2a_polyglot/agent.nk --http 127.0.0.1:18085 --name polyglot-agent --version 1.6.0 &
+          nokymac mcp-serve mcp_a2a_polyglot/agent.nk --http 127.0.0.1:18085 --name polyglot-agent --version 0.10.0-beta.2 &
           SRV_PID=$!
           trap "kill $SRV_PID 2>/dev/null || true" EXIT
           sleep 1

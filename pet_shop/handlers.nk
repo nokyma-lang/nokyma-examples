@@ -1,14 +1,35 @@
+// ============================================================================
+// PetShop CQRS — HTTP/1.1 REST Endpoints for the Web Frontend & Admin Console
+// ============================================================================
+// All frontend communication routes live in `atender_peticion_rest(...)` below:
+//   - GET    /health            (public) — Liveness/readiness JSON (`HealthStatus`)
+//   - GET    /metrics           (public) — Prometheus v3 exposition format
+//   - POST   /mcp               (public) — MCP 2026-07-28 JSON-RPC -> delegates to `mcp_tools.nk`
+//   - POST   /auth/login        (dev/st) — Issues HS256 JWT (USER / ADMIN); disabled in prod
+//   - GET    /pets              (public) — Lists catalog from MongoDB CQRS read view
+//   - GET    /pets/:id          (public) — Fetches a single pet from MongoDB read view
+//   - GET    /pets/:id/photo    (public) — Streams binary image confined to `fs_photos` (`FsCap`)
+//   - GET    /pets/:id/quote    (public) — Exact ISO 4217 multi-currency quote (`EUR/USD/GBP/JPY`)
+//   - POST   /pets              (ADMIN)  — Writes to PostgreSQL + Outbox (`unique PgTx` Perceus RAII)
+//   - PUT    /pets/:id          (ADMIN)  — Updates pet in PostgreSQL + Outbox
+//   - DELETE /pets/:id          (ADMIN)  — Deletes pet in PostgreSQL + Outbox
+//   - POST   /pets/:id/photo    (ADMIN)  — Validates magic bytes & writes photo to `fs_photos`
+//   - POST   /outbox/flush      (ADMIN)  — Manually flushes Outbox -> MongoDB projection
+//   - GET    /admin/stats       (ADMIN)  — Live PG vs MongoDB counts, outbox & DLQ metrics
+//   - GET    /admin/traces      (ADMIN)  — Recent 30 HTTP traces from in-memory `KvStore`
+//   - POST   /admin/shutdown    (dev/st) — Graceful test shutdown; disabled in prod
+// ============================================================================
+
 import "std/auth.nk"
 import "std/http_router.nk"
-import "std/mcp.nk"
 import "std/observability.nk"
 import "domain.nk"
 import "create_pet.nk"
 import "outbox_relay.nk"
+import "mcp_tools.nk"
 
-/// Translates an HTTP error key from `pet_shop/i18n/<lang>.json` with deterministic fallback to `en.json`.
-fn traducir_error_api(code: String, lang: String) -> String {
-    let fs_i18n = fs_readonly(fs_sandbox("pet_shop/i18n"))
+/// Translates an HTTP error key from `fs_i18n` (`pet_shop/i18n/<lang>.json`) with fallback to `en.json`.
+fn traducir_error_api(fs_i18n: FsCap, code: String, lang: String) -> String {
     let ruta_cat = lang + ".json"
     if fs_exists(fs_i18n, ruta_cat) {
         let raw = fs_read_text(fs_i18n, ruta_cat)
@@ -32,15 +53,6 @@ fn traducir_error_api(code: String, lang: String) -> String {
         }
     }
     return code
-}
-
-/// Parses a `COUNT(*) AS cnt` or `COALESCE(SUM(...), 0) AS cnt` row from `pg_query_doc`.
-fn extraer_pg_count(borrow doc: JsonDoc) -> Int {
-    if jdoc_len(doc) == 0 {
-        return 0
-    }
-    let row = jdoc_at(doc, 0)
-    return jdoc_int_or(row, "cnt", 0)
 }
 
 /// Maps a safe raster MIME type to a canonical file extension.
@@ -160,47 +172,33 @@ fn refrescar_gauges_prometheus(repo_cmd: RepoPostgresOutbox, vista_qry: VistaMon
 }
 
 /// Responde un error HTTP estructurado y localizado según `Accept-Language`.
-fn responder_error_i18n(unique reply: HttpReply, status: Int, code: String, lang: String) {
-    let msg = traducir_error_api(code, lang)
+fn responder_error_i18n(unique reply: HttpReply, fs_i18n: FsCap, status: Int, code: String, lang: String) {
+    let msg = traducir_error_api(fs_i18n, code, lang)
     reply |> http_json(status, LocalizedApiError { error: code, lang: lang, message: msg })
 }
 
 /// Envía al cliente HTTP el resultado tipado de un comando de escritura y ejecuta opcionalmente el relay Outbox.
-fn responder_cmd(unique reply: HttpReply, res: CmdResult, pg: PgCap, mongo: MongoCap, auto_relay: Bool, batch_size: Int, lang: String) -> Int {
+fn responder_cmd(unique reply: HttpReply, fs_i18n: FsCap, res: CmdResult, pg: PgCap, mongo: MongoCap, clk: ClockCap, auto_relay: Bool, batch_size: Int, lang: String) -> Int {
     match res {
         CmdResult::CmdOk(code, mascota) => {
             if auto_relay {
-                let _ = procesar_outbox_batch_sized(pg, mongo, batch_size)
+                let _ = procesar_outbox_batch_sized(pg, mongo, clk, batch_size)
             }
             reply |> http_json(code, mascota)
             return code
         },
         CmdResult::CmdDeleted(info) => {
             if auto_relay {
-                let _ = procesar_outbox_batch_sized(pg, mongo, batch_size)
+                let _ = procesar_outbox_batch_sized(pg, mongo, clk, batch_size)
             }
             reply |> http_json(200, info)
             return 200
         },
         CmdResult::CmdErr(code, err) => {
-            responder_error_i18n(reply, code, err.error, lang)
+            responder_error_i18n(reply, fs_i18n, code, err.error, lang)
             return code
         },
     }
-}
-
-/// Returns deterministic ISO 4217 FX rate from EUR using native `Map[String, String]`.
-fn tasa_desde_eur(currency: String) -> String {
-    let rates = map_new()
-        |> map_set("USD", "1.08")
-        |> map_set("GBP", "0.85")
-        |> map_set("JPY", "162.5")
-        |> map_set("MXN", "21.40")
-        |> map_set("BRL", "6.15")
-        |> map_set("INR", "90.50")
-        |> map_set("CHF", "0.94")
-        |> map_set("CNY", "7.85")
-    return map_get_or(rates, currency, "1.0")
 }
 
 /// Verifies an HS256 JWT via `std/auth` and checks RBAC role (`required_role` or `ADMIN`).
@@ -225,38 +223,13 @@ fn verificar_jwt_rbac(token: String, secreto: String, clk: ClockCap, required_ro
     }
 }
 
-/// Builds the catalog of live MCP tools exposed at `POST /mcp`.
-fn petshop_mcp_tools() -> List[McpTool] {
-    return [
-        McpTool {
-            name: "petshop_list_catalog",
-            description: "Lists companion animals from the MongoDB CQRS read view, optionally filtered by category.",
-            input_schema_json: "{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\",\"description\":\"all|cat|dog|bird|rabbit|other\"}}}"
-        },
-        McpTool {
-            name: "petshop_get_pet",
-            description: "Fetches a single pet profile and photo metadata by id from the CQRS read view.",
-            input_schema_json: "{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"}}}"
-        },
-        McpTool {
-            name: "petshop_quote_currency",
-            description: "Computes an exact integer ISO 4217 multi-currency quote for a pet without Float drift.",
-            input_schema_json: "{\"type\":\"object\",\"required\":[\"id\",\"currency\"],\"properties\":{\"id\":{\"type\":\"string\"},\"currency\":{\"type\":\"string\"}}}"
-        },
-        McpTool {
-            name: "petshop_system_status",
-            description: "Returns live CQRS sync counts (PostgreSQL vs MongoDB), outbox backlog, and FsCap photo totals.",
-            input_schema_json: "{\"type\":\"object\",\"properties\":{}}"
-        }
-    ]
-}
-
-/// Enrutador HTTP/1.1 REST + MCP + Media + Prometheus v3 de PetShop CQRS (`v2.x`).
+/// Enrutador HTTP/1.1 REST + MCP + Media + Prometheus v3 de PetShop CQRS (`v0.10.0-beta.2`).
 fn atender_peticion_rest(
     srv: HttpListener,
     repo_cmd: RepoPostgresOutbox,
     vista_qry: VistaMongoPets,
     fs_photos: FsCap,
+    fs_i18n: FsCap,
     traces_kv: KvStore,
     rng: RandCap,
     secreto: String,
@@ -280,7 +253,7 @@ fn atender_peticion_rest(
                 reply |> http_json(200, HealthStatus {
                     ok: true,
                     service: "nokyma-petshop-cqrs",
-                    version: "1.2.0",
+                    version: "0.10.0-beta.2",
                     stage: stage
                 })
                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "public")
@@ -296,89 +269,9 @@ fn atender_peticion_rest(
                 return true
             }
 
-            // 1b. Endpoint live MCP JSON-RPC 2.0 (`POST /mcp` vía `std/mcp.nk`)
+            // 1b. Endpoint live MCP JSON-RPC 2.0 (`POST /mcp` -> delegado a `mcp_tools.nk`)
             if (metodo == "POST") and route_match("/mcp", ruta) {
-                let tools = petshop_mcp_tools()
-                let rpc_method = if json_valid(cuerpo) and json_has_key(cuerpo, "method") {
-                    json_get_str(cuerpo, "method")
-                } else {
-                    "invalid"
-                }
-                let handler = (tool_name: String, args_json: String) => {
-                    if tool_name == "petshop_list_catalog" {
-                        let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
-                        return Result::Ok(vista_qry.listar_catalogo())
-                    }
-                    if tool_name == "petshop_get_pet" {
-                        let pid = if json_has_key(args_json, "id") { json_get_str(args_json, "id") } else { "" }
-                        let doc = if pid.length > 0 { vista_qry.obtener_por_id(pid) } else { "" }
-                        if doc.length == 0 {
-                            let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "not_found"), 1)
-                            return Result::Err("pet_not_found: " + pid)
-                        }
-                        let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
-                        return Result::Ok(doc)
-                    }
-                    if tool_name == "petshop_quote_currency" {
-                        let pid = if json_has_key(args_json, "id") { json_get_str(args_json, "id") } else { "" }
-                        let cur = if json_has_key(args_json, "currency") { json_get_str(args_json, "currency") } else { "EUR" }
-                        let doc_raw = if pid.length > 0 { vista_qry.obtener_por_id(pid) } else { "" }
-                        if doc_raw.length == 0 {
-                            let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "not_found"), 1)
-                            return Result::Err("pet_not_found: " + pid)
-                        }
-                        match json_parse(doc_raw) {
-                            JsonParseResult::JsonOk(pdoc) => {
-                                let base_minor = jdoc_int(pdoc, "price_cents")
-                                let base_eur = money_from_minor(base_minor, "EUR")
-                                let converted = money_convert(base_eur, tasa_desde_eur(cur), cur)
-                                let formatted = money_format("en", converted, "symbol")
-                                let _ = metric_inc_labeled("petshop_fx_quotes_total", obs_labels1("currency", money_currency(converted)), 1)
-                                let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
-                                return Result::Ok(json_encode(PetQuote {
-                                    id: pid,
-                                    price_cents: base_minor,
-                                    currency: money_currency(converted),
-                                    formatted: formatted,
-                                    locale: "en"
-                                }))
-                            },
-                            JsonParseResult::JsonInvalid(_) => {
-                                return Result::Err("corrupt_pet_document")
-                            }
-                        }
-                    }
-                    if tool_name == "petshop_system_status" {
-                        let pg_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets", []))
-                        let ob_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_events WHERE published = FALSE AND status != 'DLQ'", []))
-                        let dlq_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM outbox_dlq", []))
-                        let ph_cnt = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COUNT(*) AS cnt FROM pets WHERE photo_bytes > 0", []))
-                        let ph_bytes = extraer_pg_count(pg_query_doc(repo_cmd.pg, "SELECT COALESCE(SUM(photo_bytes), 0) AS cnt FROM pets", []))
-                        let mraw = vista_qry.listar_catalogo()
-                        let mcnt = match json_parse(mraw) {
-                            JsonParseResult::JsonOk(md) => jdoc_len(md),
-                            JsonParseResult::JsonInvalid(_) => 0
-                        }
-                        let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
-                        return Result::Ok(json_encode(AdminStats {
-                            pets_pg: pg_cnt,
-                            pets_view: mcnt,
-                            outbox_pending: ob_cnt,
-                            outbox_dlq: dlq_cnt,
-                            photos_stored: ph_cnt,
-                            photos_bytes: ph_bytes,
-                            stage: stage
-                        }))
-                    }
-                    let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "unknown"), 1)
-                    return Result::Err("unknown_tool: " + tool_name)
-                }
-
-                if rpc_method != "tools/call" {
-                    let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", rpc_method, "tool", "none", "outcome", "ok"), 1)
-                }
-                let rpc_resp = mcp_dispatch_jsonrpc("nokyma-petshop-mcp", "1.2.0", tools, cuerpo, handler)
-                let body_out = if rpc_resp.length > 0 { rpc_resp } else { "{\"ok\":true}" }
+                let body_out = dispatch_petshop_mcp(cuerpo, repo_cmd, vista_qry, stage)
                 let _ = http_respond(reply, 200, body_out)
                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "mcp")
                 return true
@@ -387,13 +280,13 @@ fn atender_peticion_rest(
             // 1c. Autenticación demo (`POST /auth/login` vía `json_decode[LoginInput]`) -> deshabilitada en `prod`
             if (metodo == "POST") and route_match("/auth/login", ruta) {
                 if stage == "prod" {
-                    responder_error_i18n(reply, 403, "demo_login_disabled_in_prod", lang)
+                    responder_error_i18n(reply, fs_i18n, 403, "demo_login_disabled_in_prod", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 403, t0, clk, "anon")
                     return true
                 }
                 match json_decode[LoginInput](cuerpo) {
                     Result::Err(_err) => {
-                        responder_error_i18n(reply, 400, "invalid_json", lang)
+                        responder_error_i18n(reply, fs_i18n, 400, "invalid_json", lang)
                         registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "anon")
                     },
                     Result::Ok(creds) => {
@@ -424,7 +317,7 @@ fn atender_peticion_rest(
                                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "ADMIN")
                             } else {
                                 let _ = metric_inc_labeled("petshop_auth_events_total", obs_labels2("outcome", "login_failed", "role", "anon"), 1)
-                                responder_error_i18n(reply, 401, "invalid_credentials", lang)
+                                responder_error_i18n(reply, fs_i18n, 401, "invalid_credentials", lang)
                                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 401, t0, clk, "anon")
                             }
                         }
@@ -438,7 +331,7 @@ fn atender_peticion_rest(
                 let auth_code = verificar_jwt_rbac(token, secreto, clk, "ADMIN")
                 if auth_code != 200 {
                     let err_key = if auth_code == 403 { "forbidden_role" } else { "unauthorized_token" }
-                    responder_error_i18n(reply, auth_code, err_key, lang)
+                    responder_error_i18n(reply, fs_i18n, auth_code, err_key, lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, auth_code, t0, clk, "denied")
                     return true
                 }
@@ -475,7 +368,7 @@ fn atender_peticion_rest(
                 let auth_code = verificar_jwt_rbac(token, secreto, clk, "ADMIN")
                 if auth_code != 200 {
                     let err_key = if auth_code == 403 { "forbidden_role" } else { "unauthorized_token" }
-                    responder_error_i18n(reply, auth_code, err_key, lang)
+                    responder_error_i18n(reply, fs_i18n, auth_code, err_key, lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, auth_code, t0, clk, "denied")
                     return true
                 }
@@ -500,26 +393,26 @@ fn atender_peticion_rest(
                 let params = route_params("/pets/:id/photo", ruta)
                 let pid = map_get_or(params, "id", "")
                 if pid.length == 0 {
-                    responder_error_i18n(reply, 400, "missing_pet_id", lang)
+                    responder_error_i18n(reply, fs_i18n, 400, "missing_pet_id", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "public")
                     return true
                 }
                 let row_doc = pg_query_doc(repo_cmd.pg, "SELECT photo_mime FROM pets WHERE id = $1", [pid])
                 if jdoc_len(row_doc) == 0 {
-                    responder_error_i18n(reply, 404, "photo_not_found", lang)
+                    responder_error_i18n(reply, fs_i18n, 404, "photo_not_found", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "public")
                     return true
                 }
                 let mime = jdoc_str_or(jdoc_at(row_doc, 0), "photo_mime", "")
                 let ext = ext_for_mime(mime)
                 if ext.length == 0 {
-                    responder_error_i18n(reply, 404, "photo_not_found", lang)
+                    responder_error_i18n(reply, fs_i18n, 404, "photo_not_found", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "public")
                     return true
                 }
                 let filename = pid + "." + ext
                 if not fs_exists(fs_photos, filename) {
-                    responder_error_i18n(reply, 404, "photo_not_found", lang)
+                    responder_error_i18n(reply, fs_i18n, 404, "photo_not_found", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "public")
                     return true
                 }
@@ -535,7 +428,7 @@ fn atender_peticion_rest(
                 let qid = map_get_or(params, "id", "")
                 let doc_raw = vista_qry.obtener_por_id(qid)
                 if doc_raw.length == 0 {
-                    responder_error_i18n(reply, 404, "pet_not_found_in_cqrs_view", lang)
+                    responder_error_i18n(reply, fs_i18n, 404, "pet_not_found_in_cqrs_view", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "public")
                     return true
                 }
@@ -558,7 +451,7 @@ fn atender_peticion_rest(
                         registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "public")
                     },
                     JsonParseResult::JsonInvalid(_e) => {
-                        responder_error_i18n(reply, 500, "invalid_json", lang)
+                        responder_error_i18n(reply, fs_i18n, 500, "invalid_json", lang)
                         registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 500, t0, clk, "public")
                     },
                 }
@@ -569,13 +462,13 @@ fn atender_peticion_rest(
                 let params = route_params("/pets/:id", ruta)
                 let pet_id = map_get_or(params, "id", "")
                 if pet_id.length == 0 {
-                    responder_error_i18n(reply, 400, "missing_pet_id", lang)
+                    responder_error_i18n(reply, fs_i18n, 400, "missing_pet_id", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "public")
                     return true
                 }
                 let doc = vista_qry.obtener_por_id(pet_id)
                 if doc.length == 0 {
-                    responder_error_i18n(reply, 404, "pet_not_found_in_cqrs_view", lang)
+                    responder_error_i18n(reply, fs_i18n, 404, "pet_not_found_in_cqrs_view", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "public")
                 } else {
                     let _ = http_respond(reply, 200, doc)
@@ -589,12 +482,12 @@ fn atender_peticion_rest(
                 let admin_auth = verificar_jwt_rbac(token, secreto, clk, "ADMIN")
                 if admin_auth != 200 {
                     let err_key = if admin_auth == 403 { "forbidden_role" } else { "unauthorized_token" }
-                    responder_error_i18n(reply, admin_auth, err_key, lang)
+                    responder_error_i18n(reply, fs_i18n, admin_auth, err_key, lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, admin_auth, t0, clk, "denied")
                     return true
                 }
                 if stage == "prod" {
-                    responder_error_i18n(reply, 403, "shutdown_disabled_in_prod", lang)
+                    responder_error_i18n(reply, fs_i18n, 403, "shutdown_disabled_in_prod", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 403, t0, clk, "ADMIN")
                     return true
                 }
@@ -606,13 +499,13 @@ fn atender_peticion_rest(
             let write_auth = verificar_jwt_rbac(token, secreto, clk, "WRITER")
             if write_auth != 200 {
                 let err_key = if write_auth == 403 { "forbidden_role" } else { "unauthorized_token" }
-                responder_error_i18n(reply, write_auth, err_key, lang)
+                responder_error_i18n(reply, fs_i18n, write_auth, err_key, lang)
                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, write_auth, t0, clk, "denied")
                 return true
             }
 
             if (metodo == "POST") and route_match("/outbox/flush", ruta) {
-                let n = procesar_outbox_batch_sized(repo_cmd.pg, vista_qry.mongo, batch_size)
+                let n = procesar_outbox_batch_sized(repo_cmd.pg, vista_qry.mongo, clk, batch_size)
                 reply |> http_json(200, OutboxFlushResult { flushed: n })
                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "ADMIN")
                 return true
@@ -623,7 +516,7 @@ fn atender_peticion_rest(
                 let params = route_params("/pets/:id/photo", ruta)
                 let pet_id = map_get_or(params, "id", "")
                 if pet_id.length == 0 {
-                    responder_error_i18n(reply, 400, "missing_pet_id", lang)
+                    responder_error_i18n(reply, fs_i18n, 400, "missing_pet_id", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                     return true
                 }
@@ -646,13 +539,13 @@ fn atender_peticion_rest(
                         let byte_len = base64_decoded_len(b64)
                         if byte_len <= 0 {
                             let _ = metric_inc_labeled("petshop_photo_uploads_total", obs_labels2("mime", "unknown", "outcome", "invalid_base64"), 1)
-                            responder_error_i18n(reply, 400, "invalid_photo_base64", lang)
+                            responder_error_i18n(reply, fs_i18n, 400, "invalid_photo_base64", lang)
                             registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                             return true
                         }
                         if byte_len > 2097152 {
                             let _ = metric_inc_labeled("petshop_photo_uploads_total", obs_labels2("mime", "oversized", "outcome", "too_large"), 1)
-                            responder_error_i18n(reply, 413, "photo_too_large", lang)
+                            responder_error_i18n(reply, fs_i18n, 413, "photo_too_large", lang)
                             registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 413, t0, clk, "WRITER")
                             return true
                         }
@@ -663,7 +556,7 @@ fn atender_peticion_rest(
                         }
                         if mime.length == 0 {
                             let _ = metric_inc_labeled("petshop_photo_uploads_total", obs_labels2("mime", "rejected", "outcome", "unsupported_media_type"), 1)
-                            responder_error_i18n(reply, 415, "unsupported_media_type", lang)
+                            responder_error_i18n(reply, fs_i18n, 415, "unsupported_media_type", lang)
                             registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 415, t0, clk, "WRITER")
                             return true
                         }
@@ -682,7 +575,7 @@ fn atender_peticion_rest(
                         }
                         if written <= 0 {
                             let _ = metric_inc_labeled("petshop_photo_uploads_total", obs_labels2("mime", mime, "outcome", "io_error"), 1)
-                            responder_error_i18n(reply, 500, "invalid_photo_base64", lang)
+                            responder_error_i18n(reply, fs_i18n, 500, "invalid_photo_base64", lang)
                             registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 500, t0, clk, "WRITER")
                             return true
                         }
@@ -695,7 +588,7 @@ fn atender_peticion_rest(
                         match upd_res {
                             CmdResult::CmdOk(_c, _m) => {
                                 if auto_relay {
-                                    let _ = procesar_outbox_batch_sized(repo_cmd.pg, vista_qry.mongo, batch_size)
+                                    let _ = procesar_outbox_batch_sized(repo_cmd.pg, vista_qry.mongo, clk, batch_size)
                                 }
                                 let _ = metric_inc_labeled("petshop_photo_uploads_total", obs_labels2("mime", mime, "outcome", "ok"), 1)
                                 reply |> http_json(200, PhotoUploadResult {
@@ -712,11 +605,11 @@ fn atender_peticion_rest(
                             CmdResult::CmdErr(code, err) => {
                                 let _ = fs_delete(fs_photos, filename)
                                 let _ = metric_inc_labeled("petshop_photo_uploads_total", obs_labels2("mime", mime, "outcome", "not_found"), 1)
-                                responder_error_i18n(reply, code, err.error, lang)
+                                responder_error_i18n(reply, fs_i18n, code, err.error, lang)
                                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, code, t0, clk, "WRITER")
                             },
                             CmdResult::CmdDeleted(_) => {
-                                responder_error_i18n(reply, 500, "invalid_json", lang)
+                                responder_error_i18n(reply, fs_i18n, 500, "invalid_json", lang)
                                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 500, t0, clk, "WRITER")
                             }
                         }
@@ -730,7 +623,7 @@ fn atender_peticion_rest(
                 let params = route_params("/pets/:id/photo", ruta)
                 let pet_id = map_get_or(params, "id", "")
                 if pet_id.length == 0 {
-                    responder_error_i18n(reply, 400, "missing_pet_id", lang)
+                    responder_error_i18n(reply, fs_i18n, 400, "missing_pet_id", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                     return true
                 }
@@ -741,7 +634,7 @@ fn atender_peticion_rest(
                     }
                 }
                 let upd_res = actualizar_foto_en_pg(repo_cmd.pg, pet_id, "", "", 0)
-                let st = responder_cmd(reply, upd_res, repo_cmd.pg, vista_qry.mongo, auto_relay, batch_size, lang)
+                let st = responder_cmd(reply, fs_i18n, upd_res, repo_cmd.pg, vista_qry.mongo, clk, auto_relay, batch_size, lang)
                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, st, t0, clk, "WRITER")
                 return true
             }
@@ -774,18 +667,18 @@ fn atender_peticion_rest(
                 let _ = allow_perceus_probe
                 match json_parse(cuerpo) {
                     JsonParseResult::JsonInvalid(_motivo) => {
-                        responder_error_i18n(reply, 400, "invalid_json", lang)
+                        responder_error_i18n(reply, fs_i18n, 400, "invalid_json", lang)
                         registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                     },
                     JsonParseResult::JsonOk(doc) => {
                         let fallback_id = "pet-" + str_slice(uuid_v4(rng), 0, 8)
                         let pet_id = jdoc_str_or(doc, "id", fallback_id)
                         if pet_id.length == 0 {
-                            responder_error_i18n(reply, 400, "empty_id", lang)
+                            responder_error_i18n(reply, fs_i18n, 400, "empty_id", lang)
                             registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                         } else {
                             let cmd_res = repo_cmd.registrar_mascota(pet_id, doc)
-                            let st = responder_cmd(reply, cmd_res, repo_cmd.pg, vista_qry.mongo, auto_relay, batch_size, lang)
+                            let st = responder_cmd(reply, fs_i18n, cmd_res, repo_cmd.pg, vista_qry.mongo, clk, auto_relay, batch_size, lang)
                             registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, st, t0, clk, "WRITER")
                         }
                     },
@@ -797,7 +690,7 @@ fn atender_peticion_rest(
                 let params = route_params("/pets/:id", ruta)
                 let pet_id = map_get_or(params, "id", "")
                 if pet_id.length == 0 {
-                    responder_error_i18n(reply, 400, "missing_pet_id", lang)
+                    responder_error_i18n(reply, fs_i18n, 400, "missing_pet_id", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                     return true
                 }
@@ -818,12 +711,12 @@ fn atender_peticion_rest(
                 }
                 match json_parse(cuerpo) {
                     JsonParseResult::JsonInvalid(_motivo) => {
-                        responder_error_i18n(reply, 400, "invalid_json", lang)
+                        responder_error_i18n(reply, fs_i18n, 400, "invalid_json", lang)
                         registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                     },
                     JsonParseResult::JsonOk(doc) => {
                         let cmd_res = repo_cmd.actualizar_mascota(pet_id, doc)
-                        let st = responder_cmd(reply, cmd_res, repo_cmd.pg, vista_qry.mongo, auto_relay, batch_size, lang)
+                        let st = responder_cmd(reply, fs_i18n, cmd_res, repo_cmd.pg, vista_qry.mongo, clk, auto_relay, batch_size, lang)
                         registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, st, t0, clk, "WRITER")
                     },
                 }
@@ -834,7 +727,7 @@ fn atender_peticion_rest(
                 let params = route_params("/pets/:id", ruta)
                 let pet_id = map_get_or(params, "id", "")
                 if pet_id.length == 0 {
-                    responder_error_i18n(reply, 400, "missing_pet_id", lang)
+                    responder_error_i18n(reply, fs_i18n, 400, "missing_pet_id", lang)
                     registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "WRITER")
                     return true
                 }
@@ -845,12 +738,12 @@ fn atender_peticion_rest(
                     }
                 }
                 let cmd_res = repo_cmd.eliminar_mascota(pet_id)
-                let st = responder_cmd(reply, cmd_res, repo_cmd.pg, vista_qry.mongo, auto_relay, batch_size, lang)
+                let st = responder_cmd(reply, fs_i18n, cmd_res, repo_cmd.pg, vista_qry.mongo, clk, auto_relay, batch_size, lang)
                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, st, t0, clk, "WRITER")
                 return true
             }
 
-            responder_error_i18n(reply, 404, "route_not_found", lang)
+            responder_error_i18n(reply, fs_i18n, 404, "route_not_found", lang)
             registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 404, t0, clk, "public")
             return true
         },
