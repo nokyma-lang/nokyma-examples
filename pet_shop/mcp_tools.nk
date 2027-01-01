@@ -71,7 +71,7 @@ fn petshop_mcp_tools() -> List[McpTool] {
         McpTool {
             name: "petshop_list_catalog",
             description: "Lists companion animals with optional category/status filters and bounded keyset cursor pagination (limit 1..100).",
-            input_schema_json: "{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\",\"enum\":[\"all\",\"cat\",\"dog\",\"bird\",\"rabbit\",\"other\"]},\"status\":{\"type\":\"string\",\"enum\":[\"all\",\"available\",\"reserved\",\"adopted\"]},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100},\"cursor\":{\"type\":\"string\"}}}"
+            input_schema_json: "{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\",\"enum\":[\"all\",\"cat\",\"dog\",\"bird\",\"rabbit\",\"other\"]},\"status\":{\"type\":\"string\",\"enum\":[\"all\",\"available\",\"reserved\",\"adopted\"]},\"limit\":{\"type\":\"string\",\"description\":\"Bounded page size as decimal string (1..100)\"},\"cursor\":{\"type\":\"string\"}}}"
         },
         McpTool {
             name: "petshop_get_pet",
@@ -126,7 +126,15 @@ fn dispatch_petshop_mcp(
                         return Result::Err(err_msg)
                     }
                 }
-                let lim = if has_limit { json_get_int(args_json, "limit") } else { 20 }
+                let lim = if has_limit {
+                    let raw_lim = str_trim(json_get_str(args_json, "limit"))
+                    match parse_int(raw_lim) {
+                        Result::Ok(v) => v,
+                        Result::Err(_) => -1
+                    }
+                } else {
+                    20
+                }
                 if lim < 1 or lim > 100 {
                     let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "invalid_args"), 1)
                     return Result::Err("invalid_limit: must be between 1 and 100")

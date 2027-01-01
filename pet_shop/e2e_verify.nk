@@ -197,7 +197,7 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap) -> String {
         assert(str_starts_with(r_bad_st, "400:"), "invalid status filter must return 400")
         let r_page = http_get(net, base_url + "/pets?category=cat&status=available&limit=1") |> extraer_http
         assert(str_starts_with(r_page, "200:") and str_contains(r_page, "\"count\":1") and str_contains(r_page, "pet-luna"), "bounded cursor pagination returns page of 1 cat")
-        let r_mcp_page = http_post_json(net, base_url + "/mcp", "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"petshop_list_catalog\",\"arguments\":{\"category\":\"cat\",\"status\":\"available\",\"limit\":1}}}", "") |> extraer_http
+        let r_mcp_page = http_post_json(net, base_url + "/mcp", "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"petshop_list_catalog\",\"arguments\":{\"category\":\"cat\",\"status\":\"available\",\"limit\":\"1\"}}}", "") |> extraer_http
         assert(str_starts_with(r_mcp_page, "200:") and str_contains(r_mcp_page, "pet-luna"), "MCP bounded pagination matches REST")
 
         // Adopción: anónimo -> 401; USER reserva con idempotency_key -> 200; replay mismo key -> idempotent_replay:true;
