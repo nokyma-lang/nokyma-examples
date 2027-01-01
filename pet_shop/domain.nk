@@ -1,8 +1,110 @@
+/// Identificador nominal no vacío de mascota.
+type PetId = String where value.length > 0
+
 /// Precio estrictamente positivo en céntimos enteros ISO 4217 (sin Float para dinero).
 type PrecioMascota = Int where value > 0
 
 /// Nombre no vacío verificado por contrato estático/dinámico.
 type NombreMascota = String where value.length > 0
+
+/// ADT cerrado de categorías válidas (evita cadenas inválidas en dominio y persistencia).
+type PetCategory = Cat | Dog | Bird | Rabbit | Other
+
+/// ADT cerrado del ciclo de vida de adopción de una mascota.
+type PetStatus = Available | Reserved | Adopted
+
+/// ADT cerrado de acciones del flujo de adopción.
+type AdoptionAction = Reserve | Confirm | Cancel
+
+/// Resultado tipado de una transición de adopción (con versión optimista e idempotencia).
+struct AdoptionResult {
+    pet_id: String,
+    action: String,
+    status: String,
+    actor: String,
+    version: Int,
+    idempotent_replay: Bool
+}
+
+/// Resultado algebraico de un comando de adopción (`AdoptOk` | `AdoptErr`).
+type AdoptionCmdResult = AdoptOk(Int, AdoptionResult) | AdoptErr(Int, ApiError)
+
+fn pet_category_parse(raw: String) -> Result[PetCategory, String] {
+    let norm = str_trim(str_to_lower(raw))
+    if norm == "cat" { return Result::Ok(PetCategory::Cat) }
+    if norm == "dog" { return Result::Ok(PetCategory::Dog) }
+    if norm == "bird" { return Result::Ok(PetCategory::Bird) }
+    if norm == "rabbit" { return Result::Ok(PetCategory::Rabbit) }
+    if norm == "other" { return Result::Ok(PetCategory::Other) }
+    return Result::Err("invalid_category: " + raw)
+}
+
+fn pet_category_str(c: PetCategory) -> String {
+    return match c {
+        PetCategory::Cat => "cat",
+        PetCategory::Dog => "dog",
+        PetCategory::Bird => "bird",
+        PetCategory::Rabbit => "rabbit",
+        PetCategory::Other => "other"
+    }
+}
+
+fn pet_status_parse(raw: String) -> Result[PetStatus, String] {
+    let norm = str_trim(str_to_lower(raw))
+    if norm == "available" { return Result::Ok(PetStatus::Available) }
+    if norm == "reserved" { return Result::Ok(PetStatus::Reserved) }
+    if norm == "adopted" { return Result::Ok(PetStatus::Adopted) }
+    return Result::Err("invalid_status: " + raw)
+}
+
+fn pet_status_str(s: PetStatus) -> String {
+    return match s {
+        PetStatus::Available => "available",
+        PetStatus::Reserved => "reserved",
+        PetStatus::Adopted => "adopted"
+    }
+}
+
+fn adoption_action_str(a: AdoptionAction) -> String {
+    return match a {
+        AdoptionAction::Reserve => "reserve",
+        AdoptionAction::Confirm => "confirm",
+        AdoptionAction::Cancel => "cancel"
+    }
+}
+
+/// Máquina de estados exhaustiva del flujo de adopción (impide transiciones inválidas).
+fn adoption_next_status(cur: PetStatus, action: AdoptionAction) -> Result[PetStatus, String] {
+    return match cur {
+        PetStatus::Available => match action {
+            AdoptionAction::Reserve => Result::Ok(PetStatus::Reserved),
+            AdoptionAction::Confirm => Result::Err("invalid_adoption_transition: must reserve before confirming"),
+            AdoptionAction::Cancel => Result::Err("invalid_adoption_transition: pet is not reserved")
+        },
+        PetStatus::Reserved => match action {
+            AdoptionAction::Reserve => Result::Err("invalid_adoption_transition: pet already reserved"),
+            AdoptionAction::Confirm => Result::Ok(PetStatus::Adopted),
+            AdoptionAction::Cancel => Result::Ok(PetStatus::Available)
+        },
+        PetStatus::Adopted => match action {
+            AdoptionAction::Reserve => Result::Err("invalid_adoption_transition: pet already adopted"),
+            AdoptionAction::Confirm => Result::Err("invalid_adoption_transition: pet already adopted"),
+            AdoptionAction::Cancel => Result::Err("invalid_adoption_transition: adopted pet cannot be cancelled")
+        }
+    }
+}
+
+/// Valida y normaliza un filtro de estado permitido (`all|available|reserved|adopted`).
+fn validar_estado_filtro(raw_status: String) -> Result[String, String] {
+    let norm = str_trim(str_to_lower(raw_status))
+    if norm.length == 0 or norm == "all" {
+        return Result::Ok("all")
+    }
+    return match pet_status_parse(norm) {
+        Result::Ok(st) => Result::Ok(pet_status_str(st)),
+        Result::Err(e) => Result::Err(e)
+    }
+}
 
 /// Entidad canónica del dominio PetShop compartida entre PostgreSQL (escritura) y MongoDB (lectura CQRS).
 struct Mascota {

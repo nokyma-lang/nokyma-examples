@@ -16,7 +16,7 @@ fn pg_check_ready(pg: PgCap) -> Bool {
 /// Verifica que el esquema PostgreSQL haya sido aplicado mediante `nokymac migrate up pet_shop/migrations`.
 /// Fase 67 (`#39`): Las migraciones SQL versionadas son la ÚNICA fuente de verdad (cero DDL ad-hoc en código).
 fn verify_pg_schema(pg: PgCap) -> Result[String, String] {
-    let required_version = "002_outbox_leases_and_photo_blobs.sql"
+    let required_version = "003_adoption_workflow_and_idempotency.sql"
     let rows = match pg_query_doc_try(
         pg,
         "SELECT version FROM nokyma_schema_migrations WHERE version = $1",
@@ -413,5 +413,234 @@ impl CommandStorePets for RepoPostgresOutbox {
     /// Elimina una mascota y publica `PET_DELETED` en `outbox_events` dentro de la misma `unique PgTx`.
     fn eliminar_mascota(self: Self, id: String) -> CmdResult {
         return pg_eliminar_mascota(self.pg, id)
+    }
+}
+
+/// Paginación acotada determinista por cursor/keyset en PostgreSQL (`ORDER BY id ASC`, Fase 74 `#44`).
+/// Nunca descarga toda la colección para paginar en memoria ni en el navegador.
+fn pg_listar_catalogo_paginado(
+    pg: PgCap,
+    category: String,
+    status: String,
+    cursor: String,
+    limit: Int
+) -> Result[String, DriverError]
+    requires limit >= 1 and limit <= 100
+{
+    let fetch_n = limit + 1
+    let rows_doc = pg_query_doc_try(
+        pg,
+        "SELECT id, name, category, breed, age_months, price_cents, status, description, photo_url, photo_mime, photo_bytes FROM pets WHERE ($1 = '' OR id > $1) AND ($2 = 'all' OR category = $2) AND ($3 = 'all' OR status = $3) ORDER BY id ASC LIMIT CAST($4 AS INTEGER)",
+        [cursor, category, status, to_string(fetch_n)]
+    )?
+    let total_rows = jdoc_len(rows_doc)
+    let has_more = total_rows > limit
+    let page_count = if has_more { limit } else { total_rows }
+    let mut items_str = ""
+    let mut last_id = ""
+    for i in 0..page_count {
+        let row = jdoc_at(rows_doc, i)
+        let m = construir_mascota_desde_fila(row)
+        last_id = m.id
+        if i > 0 {
+            items_str = items_str + ","
+        }
+        items_str = items_str + serializar_mascota_vista(m)
+    }
+    let next_cursor = if has_more { last_id } else { "" }
+    let has_more_str = if has_more { "true" } else { "false" }
+    let payload = "{\"items\":[" + items_str + "],\"count\":" + to_string(page_count) + ",\"limit\":" + to_string(limit) + ",\"next_cursor\":\"" + next_cursor + "\",\"has_more\":" + has_more_str + "}"
+    return Result::Ok(payload)
+}
+
+/// Ejecuta una transición del flujo de adopción (`Reserve` | `Confirm` | `Cancel`) con:
+/// - Clave de idempotencia (`idempotency_keys`) para reintentos seguros de agentes/clientes
+/// - Bloqueo de fila `SELECT ... FOR UPDATE` + versión optimista (`expected_version`) impidiendo adopciones simultáneas
+/// - Expiración automática de reservas caducadas (`reserved_until_ms <= now_ms`)
+/// - Historial auditable (`adoption_history`) + evento `PET_UPSERTED` en la misma `unique PgTx` (Fase 74 `#44`).
+fn pg_ejecutar_adopcion(
+    pg: PgCap,
+    clk: ClockCap,
+    pet_id: String,
+    action: AdoptionAction,
+    actor: String,
+    idem_key: String,
+    expected_version: Int
+) -> AdoptionCmdResult {
+    let now_ms = clock_now_ms(clk)
+    let action_name = adoption_action_str(action)
+    let mut tx = match pg_begin_try(pg) {
+        Result::Ok(t) => t,
+        Result::Err(err) => {
+            return AdoptionCmdResult::AdoptErr(driver_error_http_status(err), ApiError { error: driver_error_code(err) })
+        }
+    }
+
+    // 1. Comprobación de idempotencia: reintento con misma clave devuelve el resultado original sin duplicar efectos
+    if idem_key.length > 0 {
+        let idem_doc = match pg_tx_query_doc_try(
+            tx,
+            "SELECT response_json FROM idempotency_keys WHERE key = $1",
+            [idem_key]
+        ) {
+            Result::Ok(d) => d,
+            Result::Err(err) => {
+                return AdoptionCmdResult::AdoptErr(driver_error_http_status(err), ApiError { error: driver_error_code(err) })
+            }
+        }
+        if jdoc_len(idem_doc) > 0 {
+            let stored = jdoc_str_or(jdoc_at(idem_doc, 0), "response_json", "")
+            let _ = pg_commit_try(tx)
+            return match json_parse(stored) {
+                JsonParseResult::JsonOk(sdoc) => AdoptionCmdResult::AdoptOk(200, AdoptionResult {
+                    pet_id: jdoc_str_or(sdoc, "pet_id", pet_id),
+                    action: jdoc_str_or(sdoc, "action", action_name),
+                    status: jdoc_str_or(sdoc, "status", ""),
+                    actor: jdoc_str_or(sdoc, "actor", actor),
+                    version: jdoc_int_or(sdoc, "version", 1),
+                    idempotent_replay: true
+                }),
+                JsonParseResult::JsonInvalid(_) => AdoptionCmdResult::AdoptErr(500, ApiError { error: "corrupt_idempotency_record" })
+            }
+        }
+    }
+
+    // 2. Bloqueo exclusivo de la fila de mascota (`FOR UPDATE`) impidiendo dos adopciones concurrentes
+    let row_doc = match pg_tx_query_doc_try(
+        tx,
+        "SELECT id, name, category, breed, age_months, price_cents, status, description, photo_url, photo_mime, photo_bytes, version, reserved_by, reserved_until_ms, adopted_by FROM pets WHERE id = $1 FOR UPDATE",
+        [pet_id]
+    ) {
+        Result::Ok(d) => d,
+        Result::Err(err) => {
+            return AdoptionCmdResult::AdoptErr(driver_error_http_status(err), ApiError { error: driver_error_code(err) })
+        }
+    }
+    if jdoc_len(row_doc) == 0 {
+        return AdoptionCmdResult::AdoptErr(404, ApiError { error: "pet_not_found" })
+    }
+    let row = jdoc_at(row_doc, 0)
+    let cur_version = jdoc_int_or(row, "version", 1)
+    if expected_version > 0 and cur_version != expected_version {
+        return AdoptionCmdResult::AdoptErr(409, ApiError { error: "version_conflict" })
+    }
+
+    let raw_status = jdoc_str_or(row, "status", "available")
+    let cur_reserved_by = jdoc_str_or(row, "reserved_by", "")
+    let cur_reserved_until = jdoc_int_or(row, "reserved_until_ms", 0)
+    let effective_status_str = if raw_status == "reserved" and cur_reserved_until > 0 and cur_reserved_until <= now_ms {
+        "available"
+    } else {
+        raw_status
+    }
+    let cur_status = match pet_status_parse(effective_status_str) {
+        Result::Ok(st) => st,
+        Result::Err(_) => PetStatus::Available
+    }
+
+    // Verificar titularidad de reserva en Confirm/Cancel cuando existe reserva vigente
+    let is_confirm_or_cancel = match action {
+        AdoptionAction::Reserve => false,
+        AdoptionAction::Confirm => true,
+        AdoptionAction::Cancel => true
+    }
+    if is_confirm_or_cancel and effective_status_str == "reserved" and cur_reserved_by.length > 0 and cur_reserved_by != actor {
+        return AdoptionCmdResult::AdoptErr(403, ApiError { error: "reservation_owned_by_another_actor" })
+    }
+
+    let next_status = match adoption_next_status(cur_status, action) {
+        Result::Ok(ns) => ns,
+        Result::Err(_) => {
+            return AdoptionCmdResult::AdoptErr(409, ApiError { error: "invalid_adoption_transition" })
+        }
+    }
+    let next_status_str = pet_status_str(next_status)
+    let next_version = cur_version + 1
+    let next_reserved_by = match action {
+        AdoptionAction::Reserve => actor,
+        AdoptionAction::Confirm => "",
+        AdoptionAction::Cancel => ""
+    }
+    let next_reserved_until = match action {
+        AdoptionAction::Reserve => now_ms + 900000,
+        AdoptionAction::Confirm => 0,
+        AdoptionAction::Cancel => 0
+    }
+    let next_adopted_by = match action {
+        AdoptionAction::Confirm => actor,
+        AdoptionAction::Reserve => jdoc_str_or(row, "adopted_by", ""),
+        AdoptionAction::Cancel => jdoc_str_or(row, "adopted_by", "")
+    }
+
+    match pg_tx_exec_try(
+        tx,
+        "UPDATE pets SET status = $2, version = CAST($3 AS BIGINT), reserved_by = $4, reserved_until_ms = CAST($5 AS BIGINT), adopted_by = $6 WHERE id = $1",
+        [pet_id, next_status_str, to_string(next_version), next_reserved_by, to_string(next_reserved_until), next_adopted_by]
+    ) {
+        Result::Ok(_) => {},
+        Result::Err(err) => {
+            return AdoptionCmdResult::AdoptErr(driver_error_http_status(err), ApiError { error: driver_error_code(err) })
+        }
+    }
+
+    match pg_tx_exec_try(
+        tx,
+        "INSERT INTO adoption_history (pet_id, action, actor, from_status, to_status, version, idempotency_key, created_at_ms) VALUES ($1, $2, $3, $4, $5, CAST($6 AS BIGINT), $7, CAST($8 AS BIGINT))",
+        [pet_id, action_name, actor, effective_status_str, next_status_str, to_string(next_version), idem_key, to_string(now_ms)]
+    ) {
+        Result::Ok(_) => {},
+        Result::Err(err) => {
+            return AdoptionCmdResult::AdoptErr(driver_error_http_status(err), ApiError { error: driver_error_code(err) })
+        }
+    }
+
+    let entidad = Mascota {
+        id: pet_id,
+        name: jdoc_str_or(row, "name", ""),
+        category: jdoc_str_or(row, "category", "other"),
+        breed: jdoc_str_or(row, "breed", ""),
+        age_months: jdoc_int_or(row, "age_months", 0),
+        price_cents: jdoc_int_or(row, "price_cents", 1),
+        status: next_status_str,
+        description: jdoc_str_or(row, "description", ""),
+        photo_url: jdoc_str_or(row, "photo_url", ""),
+        photo_mime: jdoc_str_or(row, "photo_mime", ""),
+        photo_bytes: jdoc_int_or(row, "photo_bytes", 0)
+    }
+    match pg_tx_exec_try(
+        tx,
+        "INSERT INTO outbox_events (event_type, aggregate_id, payload_json, published) VALUES ($1, $2, $3, FALSE)",
+        ["PET_UPSERTED", pet_id, serializar_mascota_vista(entidad)]
+    ) {
+        Result::Ok(_) => {},
+        Result::Err(err) => {
+            return AdoptionCmdResult::AdoptErr(driver_error_http_status(err), ApiError { error: driver_error_code(err) })
+        }
+    }
+
+    let res = AdoptionResult {
+        pet_id: pet_id,
+        action: action_name,
+        status: next_status_str,
+        actor: actor,
+        version: next_version,
+        idempotent_replay: false
+    }
+    if idem_key.length > 0 {
+        match pg_tx_exec_try(
+            tx,
+            "INSERT INTO idempotency_keys (key, pet_id, action, response_status, response_json, created_at_ms) VALUES ($1, $2, $3, 200, $4, CAST($5 AS BIGINT)) ON CONFLICT (key) DO NOTHING",
+            [idem_key, pet_id, action_name, json_encode(res), to_string(now_ms)]
+        ) {
+            Result::Ok(_) => {},
+            Result::Err(err) => {
+                return AdoptionCmdResult::AdoptErr(driver_error_http_status(err), ApiError { error: driver_error_code(err) })
+            }
+        }
+    }
+
+    return match pg_commit_try(tx) {
+        Result::Ok(_) => AdoptionCmdResult::AdoptOk(200, res),
+        Result::Err(err) => AdoptionCmdResult::AdoptErr(driver_error_http_status(err), ApiError { error: driver_error_code(err) })
     }
 }

@@ -1,6 +1,6 @@
-# PetShop CQRS — Guía de Despliegue en Google Cloud Run (`v0.10.0-beta.3`)
+# PetShop CQRS — Guía de Despliegue en Google Cloud Run (`v0.10.0-beta.4`)
 
-> **Prototipo Experimental Pre-1.0:** PetShop usa `nokymac v0.10.0-beta.3`. Esta guía documenta cómo empaquetar y ejecutar la imagen de contenedor único (`pet_shop/Dockerfile.cloudrun`) en Google Cloud Run para entornos de evaluación o *staging*. **No** despliegues en producción hasta completar las auditorías externas de seguridad de Puerta 2 en [`nokyma-lang/nokyma`](https://github.com/nokyma-lang/nokyma).
+> **Prototipo Experimental Pre-1.0:** PetShop usa `nokymac v0.10.0-beta.4`. Esta guía documenta cómo empaquetar y ejecutar la imagen de contenedor único (`pet_shop/Dockerfile.cloudrun`) en Google Cloud Run para entornos de evaluación o *staging*. **No** despliegues en producción hasta completar las auditorías externas de seguridad de Puerta 2 en [`nokyma-lang/nokyma`](https://github.com/nokyma-lang/nokyma).
 
 ## Prerrequisitos Externos (No Aprovisionados por Este Repositorio)
 
@@ -34,19 +34,19 @@ PetShop usa las **migraciones SQL versionadas como única fuente de verdad del e
    PG_ENDPOINT="${PG_HOST}:5432" nokymac migrate verify pet_shop/migrations
    ```
 
-## Paso 2 — Construir y Desplegar el Contenedor Único (`v0.10.0-beta.3`)
+## Paso 2 — Construir y Desplegar el Contenedor Único (`v0.10.0-beta.4`)
 
 Ejecuta desde la raíz del repositorio (`nokyma-examples/`):
 
 ```bash
 export PROJECT_ID="tu-proyecto-gcp"
 export REGION="us-central1"
-export IMAGE_TAG="v0.10.0-beta.3"
+export IMAGE_TAG="v0.10.0-beta.4"
 
 gcloud config set project "$PROJECT_ID"
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com
 
-# Construir usando el Dockerfile fijado de Cloud Run (v0.10.0-beta.3)
+# Construir usando el Dockerfile fijado de Cloud Run (v0.10.0-beta.4)
 gcloud builds submit \
   --config - \
   --tag "gcr.io/${PROJECT_ID}/nokyma-petshop:${IMAGE_TAG}" . <<EOF

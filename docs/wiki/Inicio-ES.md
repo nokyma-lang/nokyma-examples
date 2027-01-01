@@ -1,7 +1,7 @@
-# Wiki de Nokyma Examples — Inicio en Español (`v0.10.0-beta.3`)
+# Wiki de Nokyma Examples — Inicio en Español (`v0.10.0-beta.4`)
 
 > [!CAUTION]
-> **Estado Experimental Pre-1.0:** Todos los ejemplos de este repositorio son **prototipos de referencia**. Todos los defectos P0 reproducidos están cerrados (`v0.10.0-beta.3`), pero no despliegues en producción hasta completar la Puerta 1 (benchmark multi-modelo) y las auditorías externas de Puerta 2 en [`nokyma-lang/nokyma`](https://github.com/nokyma-lang/nokyma/wiki/Inicio-ES).
+> **Estado Experimental Pre-1.0:** Todos los ejemplos de este repositorio son **prototipos de referencia**. Todos los defectos P0 reproducidos están cerrados (`v0.10.0-beta.4`), pero no despliegues en producción hasta completar la Puerta 1 (benchmark multi-modelo) y las auditorías externas de Puerta 2 en [`nokyma-lang/nokyma`](https://github.com/nokyma-lang/nokyma/wiki/Inicio-ES).
 
 ## Páginas de esta Wiki
 - [Home (EN)](Home)

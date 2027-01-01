@@ -70,8 +70,8 @@ fn petshop_mcp_tools() -> List[McpTool] {
     return [
         McpTool {
             name: "petshop_list_catalog",
-            description: "Lists companion animals from the MongoDB CQRS read view, optionally filtered at the query layer by category (all|cat|dog|bird|rabbit|other).",
-            input_schema_json: "{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\",\"enum\":[\"all\",\"cat\",\"dog\",\"bird\",\"rabbit\",\"other\"],\"description\":\"Optional category filter executed at the MongoDB query layer.\"}}}"
+            description: "Lists companion animals with optional category/status filters and bounded keyset cursor pagination (limit 1..100).",
+            input_schema_json: "{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\",\"enum\":[\"all\",\"cat\",\"dog\",\"bird\",\"rabbit\",\"other\"]},\"status\":{\"type\":\"string\",\"enum\":[\"all\",\"available\",\"reserved\",\"adopted\"]},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100},\"cursor\":{\"type\":\"string\"}}}"
         },
         McpTool {
             name: "petshop_get_pet",
@@ -112,6 +112,35 @@ fn dispatch_petshop_mcp(
                 Result::Err(err_msg) => {
                     let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "invalid_args"), 1)
                     return Result::Err(err_msg)
+                }
+            }
+            let has_status = json_has_key(args_json, "status")
+            let has_limit = json_has_key(args_json, "limit")
+            let has_cursor = json_has_key(args_json, "cursor")
+            if has_status or has_limit or has_cursor {
+                let raw_st = if has_status { json_get_str(args_json, "status") } else { "all" }
+                let st_norm = match validar_estado_filtro(raw_st) {
+                    Result::Ok(s) => s,
+                    Result::Err(err_msg) => {
+                        let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "invalid_args"), 1)
+                        return Result::Err(err_msg)
+                    }
+                }
+                let lim = if has_limit { json_get_int(args_json, "limit") } else { 20 }
+                if lim < 1 or lim > 100 {
+                    let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "invalid_args"), 1)
+                    return Result::Err("invalid_limit: must be between 1 and 100")
+                }
+                let cur = if has_cursor { json_get_str(args_json, "cursor") } else { "" }
+                return match pg_listar_catalogo_paginado(repo_cmd.pg, cat, st_norm, cur, lim) {
+                    Result::Ok(page_json) => {
+                        let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
+                        Result::Ok(page_json)
+                    },
+                    Result::Err(err) => {
+                        let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "dep_error"), 1)
+                        Result::Err(driver_error_code(err))
+                    }
                 }
             }
             return match vista_qry.listar_por_categoria(cat) {
@@ -202,7 +231,7 @@ fn dispatch_petshop_mcp(
             let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", "tools/call", "tool", tool_name, "outcome", "ok"), 1)
             return Result::Ok(json_encode(PublicSystemStatus {
                 status: status_txt,
-                version: "0.10.0-beta.3",
+                version: "0.10.0-beta.4",
                 stage: stage,
                 postgres: if pg_ok { "up" } else { "down" },
                 mongodb: if mg_ok { "up" } else { "down" }
@@ -215,7 +244,7 @@ fn dispatch_petshop_mcp(
     if rpc_method != "tools/call" {
         let _ = metric_inc_labeled("petshop_mcp_calls_total", obs_labels3("method", rpc_method, "tool", "none", "outcome", "ok"), 1)
     }
-    let rpc_resp = mcp_dispatch_jsonrpc("nokyma-petshop-mcp", "0.10.0-beta.3", tools, cuerpo, handler)
+    let rpc_resp = mcp_dispatch_jsonrpc("nokyma-petshop-mcp", "0.10.0-beta.4", tools, cuerpo, handler)
     if rpc_resp.length > 0 {
         return rpc_resp
     }

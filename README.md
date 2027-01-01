@@ -2,7 +2,7 @@
 
 <p align="center"><img src="assets/logo.jpeg" alt="Nokyma — Experimental Reference Examples" width="180" /></p>
 
-# Nokyma Experimental Examples (`nokyma-examples` · `v0.10.0-beta.3` Pre-1.0)
+# Nokyma Experimental Examples (`nokyma-examples` · `v0.10.0-beta.4` Pre-1.0)
 
 <p align="center">
   <a href="https://github.com/nokyma-lang/nokyma-examples/wiki"><strong>📖 Examples Wiki</strong></a> ·
@@ -11,10 +11,10 @@
 </p>
 
 > [!CAUTION]
-> **Status: Experimental Pre-1.0 (`v0.10.0-beta.3` — NOT Production-Ready).**
+> **Status: Experimental Pre-1.0 (`v0.10.0-beta.4` — NOT Production-Ready).**
 > These are **experimental reference prototypes** illustrating Nokyma syntax, MCP `2026-07-28`, A2A `1.0`, WASM policies, and CQRS architectures. Phases 61–62 closed all reproduced **P0** defects (`#253`, `#254`, `#257`, `#258`) and **P1-5** (`#259`), leaving **zero open P0s**; however, **do NOT deploy to production** until Gate 1 exit (live multi-model benchmark) and Gate 2 independent external security audits are completed.
 >
-> *Versioning Note:* Nokyma uses honest pre-1.0 SemVer (`v0.10.0-beta.3`). `Dockerfile`, `pet_shop/Dockerfile.cloudrun`, and CI all pin the signed `v0.10.0-beta.3` release archive with verified SHA-256 checksums.
+> *Versioning Note:* Nokyma uses honest pre-1.0 SemVer (`v0.10.0-beta.4`). `Dockerfile`, `pet_shop/Dockerfile.cloudrun`, and CI all pin the signed `v0.10.0-beta.4` release archive with verified SHA-256 checksums.
 
 ## Progressive Learning Ramp (Start Small, Scale Up)
 
@@ -57,7 +57,7 @@ node agent_wasm_plugin/runner.mjs
 
 ## Related Repositories & Wikis
 
-- [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma) ([Wiki](https://github.com/nokyma-lang/nokyma/wiki)) — Core compiler (`nokymac v0.10.0-beta.3`), Gate 1–3 Roadmap, and Gate 1 exit tracker.
+- [**`nokyma-lang/nokyma`**](https://github.com/nokyma-lang/nokyma) ([Wiki](https://github.com/nokyma-lang/nokyma/wiki)) — Core compiler (`nokymac v0.10.0-beta.4`), Gate 1–3 Roadmap, and Gate 1 exit tracker.
 - [**`nokyma-lang/nokyma-playground`**](https://github.com/nokyma-lang/nokyma-playground) ([Wiki](https://github.com/nokyma-lang/nokyma-playground/wiki)) — Experimental Web Playground with Linux OS kernel isolation (`THREAT_MODEL.md`).
 
 ## License

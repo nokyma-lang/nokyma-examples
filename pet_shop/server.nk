@@ -198,7 +198,7 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap, clk: ClockCap, rng: 
     let addr_real = http_listener_addr(srv)
 
     let stage_name = config_stage(cfg)
-    print("[PetShop CQRS v0.10.0-beta.3 stage={stage_name}] http://{addr_real} | PG={pg_ep} | Mongo={mongo_ep} | Photos={photos_dir} | Seeded={seeded} | Recuperados={recuperados}")
+    print("[PetShop CQRS v0.10.0-beta.4 stage={stage_name}] http://{addr_real} | PG={pg_ep} | Mongo={mongo_ep} | Photos={photos_dir} | Seeded={seeded} | Recuperados={recuperados}")
 
     let mut activo = true
     while activo {

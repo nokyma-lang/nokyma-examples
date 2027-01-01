@@ -1,7 +1,7 @@
-# PetShop CQRS — Reference Architecture & File-by-File Guide (`v0.10.0-beta.3`)
+# PetShop CQRS — Reference Architecture & File-by-File Guide (`v0.10.0-beta.4`)
 
 > [!NOTE]
-> **Reference Prototype (`v0.10.0-beta.3`):** `pet_shop/` is Nokyma's flagship **AI-First reference application** demonstrating how humans and LLM agents build, verify, and safely evolve a full-stack service without hexagonal-architecture ceremony. Like all `0.x` artifacts, it is pre-1.0 (do not deploy to production until Gate 2 independent security audits complete; MongoDB driver features remain frozen during Gate 1 per [`nokyma#262`](https://github.com/nokyma-lang/nokyma/issues/262)).
+> **Reference Prototype (`v0.10.0-beta.4`):** `pet_shop/` is Nokyma's flagship **AI-First reference application** demonstrating how humans and LLM agents build, verify, and safely evolve a full-stack service without hexagonal-architecture ceremony. Like all `0.x` artifacts, it is pre-1.0 (do not deploy to production until Gate 2 independent security audits complete; MongoDB driver features remain frozen during Gate 1 per [`nokyma#262`](https://github.com/nokyma-lang/nokyma/issues/262)).
 
 ---
 
@@ -56,15 +56,18 @@ Every HTTP endpoint exposed to the Frontend SPA and external AI Agents is indexe
 
 | Method & Path | Auth Role | Module | Backing Capability / Purpose |
 | :--- | :--- | :--- | :--- |
-| `GET /health` | Public | `handlers.nk` | Process liveness probe (`version: "0.10.0-beta.3"`, `stage`) — never blocks on DBs |
+| `GET /health` | Public | `handlers.nk` | Process liveness probe (`version: "0.10.0-beta.4"`, `stage`) — never blocks on DBs |
 | `GET /ready` | Public | `handlers.nk` | Dependency readiness probe (`200` when PG + MongoDB ping OK via `*_try`, `503` otherwise) |
 | `GET /metrics` | Public | `handlers.nk` | O(1) Prometheus v3 counters, gauges (incl. outbox leases) & histograms — zero full MongoDB scan |
 | `POST /mcp` | Public (safe read-only tools) | `mcp_tools.nk` | Live MCP `2026-07-28` JSON-RPC 2.0 server (4 tools, query-layer category filter, public-safe status) |
 | `POST /auth/login` | Public (disabled in `prod`) | `handlers.nk` | Demo HS256 JWT issuance (`USER` / `ADMIN` roles) |
-| `GET /pets?category=...` | Public | `handlers.nk` | Lists CQRS catalog from MongoDB `pets_view` with query-layer category filter (`all\|cat\|dog\|bird\|rabbit\|other`) |
+| `GET /pets?category=...&status=...&limit=...&cursor=...` | Public | `handlers.nk` | Lists CQRS catalog (MongoDB category filter) or bounded keyset/cursor pagination (`1..100`, PostgreSQL) |
 | `GET /pets/:id` | Public | `handlers.nk` | Fetches single pet profile from `pets_view` (`MongoCap`) |
 | `GET /pets/:id/photo` | Public | `handlers.nk` | Serves content-addressed JPEG/PNG/WebP photo from confined `FsCap` |
 | `GET /pets/:id/quote?currency=USD` | Public | `handlers.nk` | Exact integer ISO 4217 FX quote (`source_amount_minor`/`amount_minor`/`target_currency`; rejects unknown codes with `400`) |
+| `POST /pets/:id/reserve` | `USER` / `WRITER` / `ADMIN` | `handlers.nk` → `create_pet.nk` | Concurrency-safe reservation (`FOR UPDATE`, `idempotency_key`, optimistic `version`, `std/http_middleware.nk`) |
+| `POST /pets/:id/adopt/confirm` | `USER` / `WRITER` / `ADMIN` | `handlers.nk` → `create_pet.nk` | Confirms reservation to `adopted` (owner-checked, idempotent, emits `adoption_history` + Outbox) |
+| `POST /pets/:id/adopt/cancel` | `USER` / `WRITER` / `ADMIN` | `handlers.nk` → `create_pet.nk` | Cancels active reservation back to `available` (owner-checked, idempotent) |
 | `POST /pets` | `WRITER` / `ADMIN` | `handlers.nk` → `create_pet.nk` | Creates pet + outbox event inside `unique PgTx` (`PgCap`) |
 | `PUT /pets/:id` | `WRITER` / `ADMIN` | `handlers.nk` → `create_pet.nk` | Updates pet + outbox event atomically (`PgCap`) |
 | `DELETE /pets/:id` | `WRITER` / `ADMIN` | `handlers.nk` → `create_pet.nk` | Deletes pet + enqueues photo GC + outbox tombstone atomically; removes blob only post-commit |
@@ -143,7 +146,7 @@ Every HTTP endpoint exposed to the Frontend SPA and external AI Agents is indexe
 - [`migrations/001_petshop_schema.sql`](https://github.com/nokyma-lang/nokyma-examples/blob/main/pet_shop/migrations/001_petshop_schema.sql): Idempotent DDL for `pets`, `outbox_events`, and `outbox_dlq`.
 - [`config/{dev,staging,prod}.json`](https://github.com/nokyma-lang/nokyma-examples/tree/main/pet_shop/config): Stage-scoped non-secret configuration loaded via `fs_readonly` + `config_load`.
 - [`i18n/*.json`](https://github.com/nokyma-lang/nokyma-examples/tree/main/pet_shop/i18n): Localized API error catalogs read via `fs_i18n`.
-- [`Dockerfile.cloudrun`](https://github.com/nokyma-lang/nokyma-examples/blob/main/pet_shop/Dockerfile.cloudrun): Minimal container image pinned to the verified Nokyma release binary (`v0.10.0-beta.3`) with explicit `--allow-env`, `--allow-fs`, and `--allow-net` runtime capability grants.
+- [`Dockerfile.cloudrun`](https://github.com/nokyma-lang/nokyma-examples/blob/main/pet_shop/Dockerfile.cloudrun): Minimal container image pinned to the verified Nokyma release binary (`v0.10.0-beta.4`) with explicit `--allow-env`, `--allow-fs`, and `--allow-net` runtime capability grants.
 
 ---
 

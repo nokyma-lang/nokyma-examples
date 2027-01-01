@@ -1,8 +1,8 @@
-# PetShop Full-Stack Reference App (`v0.10.0-beta.3` — Pre-1.0) — PostgreSQL 16 + Outbox + MongoDB 7 CQRS + Fotos `FsCap` + MCP `2026-07-28` + Prometheus v3 & Grafana
+# PetShop Full-Stack Reference App (`v0.10.0-beta.4` — Pre-1.0) — PostgreSQL 16 + Outbox + MongoDB 7 CQRS + Fotos `FsCap` + MCP `2026-07-28` + Prometheus v3 & Grafana
 
 > 📖 **Guía arquitectónica fichero a fichero:** Lee el recorrido completo en la Wiki: **[PetShop Reference Architecture & File-by-File Guide](https://github.com/nokyma-lang/nokyma-examples/wiki/PetShop-Architecture-and-File-by-File-Guide)** (mapa de endpoints del frontend, por qué evitamos capas hexagonales, política de tests y flujo seguro de evolución con agentes).
 
-Aplicación de referencia AI-First escrita 100% en **Nokyma (`.nk`)** sobre **`v0.10.0-beta.3`** (P0-1 *Zero Ambient Authority* con capacidades raíz atenuadas, gate CI `nokymac perms --fail-on-escalation`, tests nativos `<70ms` y Docker fijado al binario release `v0.10.0-beta.3` con verificación `SHA-256`):
+Aplicación de referencia AI-First escrita 100% en **Nokyma (`.nk`)** sobre **`v0.10.0-beta.4`** (P0-1 *Zero Ambient Authority* con capacidades raíz atenuadas, gate CI `nokymac perms --fail-on-escalation`, tests nativos `<70ms` y Docker fijado al binario release `v0.10.0-beta.4` con verificación `SHA-256`):
 
 - **Web UI oficial en 8 idiomas (`http://localhost:8080`):** modo claro/oscuro, paleta Nokyma (`#0f766e`/`#14b8a6`), buscador y filtros en vivo, gestión visual de mascotas y fotografías, calculadora multi-divisa ISO 4217 y selector de rol en 1 clic (`Anonymous`, `USER`, `ADMIN`).
 - **Fotos binarias seguras confinadas en `FsCap` (`POST/GET/DELETE /pets/:id/photo`):** almacenamiento atómico en volumen persistente (`/app/data/photos`), límite de 2 MiB (`413`), verificación real de *magic bytes* (`image/jpeg`, `image/png`, `image/webp`; rechaza SVG/HTML/ejecutables con `415`), cabecera `X-Content-Type-Options: nosniff` y precarga automática en `dev` de 6 mascotas con fotos reales ([`seed_photos/`](seed_photos/)).

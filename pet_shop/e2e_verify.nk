@@ -80,6 +80,8 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap) -> String {
     }
 
     // Limpiar estado previo para ejecución determinista e idempotente
+    let _ = pg_exec_try(pg, "DELETE FROM idempotency_keys", [])
+    let _ = pg_exec_try(pg, "DELETE FROM adoption_history", [])
     let _ = pg_exec_try(pg, "DELETE FROM photo_blob_gc", [])
     let _ = pg_exec_try(pg, "DELETE FROM outbox_dlq", [])
     let _ = pg_exec_try(pg, "DELETE FROM outbox_events", [])
@@ -184,9 +186,46 @@ fn main(root_env: EnvCap, root_fs: FsCap, root_net: NetCap) -> String {
         assert(str_starts_with(r_user_stats, "403:"), "GET /admin/stats with USER JWT must return 403")
 
         // 8. UPDATE (PUT /pets/pet-luna con ADMIN JWT) + Outbox Flush + READ actualizado desde MongoDB
-        let r_update = http_put_json(net, base_url + "/pets/pet-luna", "{\"name\":\"Luna Adoptada\",\"category\":\"cat\",\"price_cents\":15000,\"status\":\"adopted\"}", jwt_admin) |> extraer_http
+        let r_update = http_put_json(net, base_url + "/pets/pet-luna", "{\"name\":\"Luna Actualizada\",\"category\":\"cat\",\"price_cents\":15000,\"status\":\"available\"}", jwt_admin) |> extraer_http
         let r_flush_2 = http_post_json(net, base_url + "/outbox/flush", "{}", jwt_admin) |> extraer_http
         let r_list = http_get(net, base_url + "/pets") |> extraer_http
+
+        // 8b. Fase 74 (`#44`): Paginación acotada por cursor + flujo de adopción seguro ante concurrencia e idempotencia
+        let r_bad_lim = http_get(net, base_url + "/pets?limit=500") |> extraer_http
+        assert(str_starts_with(r_bad_lim, "400:"), "limit > 100 must return 400")
+        let r_bad_st = http_get(net, base_url + "/pets?status=flying") |> extraer_http
+        assert(str_starts_with(r_bad_st, "400:"), "invalid status filter must return 400")
+        let r_page = http_get(net, base_url + "/pets?category=cat&status=available&limit=1") |> extraer_http
+        assert(str_starts_with(r_page, "200:") and str_contains(r_page, "\"count\":1") and str_contains(r_page, "pet-luna"), "bounded cursor pagination returns page of 1 cat")
+        let r_mcp_page = http_post_json(net, base_url + "/mcp", "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"petshop_list_catalog\",\"arguments\":{\"category\":\"cat\",\"status\":\"available\",\"limit\":1}}}", "") |> extraer_http
+        assert(str_starts_with(r_mcp_page, "200:") and str_contains(r_mcp_page, "pet-luna"), "MCP bounded pagination matches REST")
+
+        // Adopción: anónimo -> 401; USER reserva con idempotency_key -> 200; replay mismo key -> idempotent_replay:true;
+        // segundo intento concurrente sin key -> 409; otro actor (ADMIN) intenta confirmar -> 403;
+        // USER cancela -> available -> USER re-reserva -> USER confirma -> adopted -> post-adopción -> 409
+        let r_res_unauth = http_post_json(net, base_url + "/pets/pet-luna/reserve", "{}", "") |> extraer_http
+        assert(str_starts_with(r_res_unauth, "401:"), "anonymous reserve must short-circuit 401 via std/http_middleware")
+        let r_res_1 = http_post_json(net, base_url + "/pets/pet-luna/reserve", "{\"idempotency_key\":\"idem-res-1\"}", jwt_user) |> extraer_http
+        assert(str_starts_with(r_res_1, "200:") and str_contains(r_res_1, "\"status\":\"reserved\"") and str_contains(r_res_1, "\"idempotent_replay\":false"), "USER reserve succeeds")
+        let r_res_replay = http_post_json(net, base_url + "/pets/pet-luna/reserve", "{\"idempotency_key\":\"idem-res-1\"}", jwt_user) |> extraer_http
+        assert(str_starts_with(r_res_replay, "200:") and str_contains(r_res_replay, "\"idempotent_replay\":true"), "same idempotency_key replays without duplicate effect")
+        let r_res_race = http_post_json(net, base_url + "/pets/pet-luna/reserve", "{\"idempotency_key\":\"idem-res-race\"}", jwt_admin) |> extraer_http
+        assert(str_starts_with(r_res_race, "409:"), "second concurrent reserve must fail with 409")
+        let r_conf_other = http_post_json(net, base_url + "/pets/pet-luna/adopt/confirm", "{}", jwt_admin) |> extraer_http
+        assert(str_starts_with(r_conf_other, "403:"), "another actor cannot confirm someone else's reservation")
+        let r_cancel = http_post_json(net, base_url + "/pets/pet-luna/adopt/cancel", "{}", jwt_user) |> extraer_http
+        assert(str_starts_with(r_cancel, "200:") and str_contains(r_cancel, "\"status\":\"available\""), "USER cancel returns pet to available")
+        let r_res_2 = http_post_json(net, base_url + "/pets/pet-luna/reserve", "{\"idempotency_key\":\"idem-res-2\"}", jwt_user) |> extraer_http
+        assert(str_starts_with(r_res_2, "200:") and str_contains(r_res_2, "\"status\":\"reserved\""), "USER re-reserve succeeds")
+        let r_conf = http_post_json(net, base_url + "/pets/pet-luna/adopt/confirm", "{\"idempotency_key\":\"idem-conf-1\"}", jwt_user) |> extraer_http
+        assert(str_starts_with(r_conf, "200:") and str_contains(r_conf, "\"status\":\"adopted\""), "USER confirm transitions pet to adopted")
+        let r_post_adopt = http_post_json(net, base_url + "/pets/pet-luna/reserve", "{}", jwt_user) |> extraer_http
+        assert(str_starts_with(r_post_adopt, "409:"), "cannot reserve an already adopted pet")
+        // Drenar eventos de adopción pendientes antes del DELETE final
+        let _ = http_post_json(net, base_url + "/outbox/flush", "{}", jwt_admin) |> extraer_http
+        let _ = http_post_json(net, base_url + "/outbox/flush", "{}", jwt_admin) |> extraer_http
+        let _ = http_post_json(net, base_url + "/outbox/flush", "{}", jwt_admin) |> extraer_http
+        let _ = http_post_json(net, base_url + "/outbox/flush", "{}", jwt_admin) |> extraer_http
 
         // 9. DELETE (DELETE /pets/pet-luna con ADMIN JWT) + Outbox Flush + READ 404 en MongoDB + foto limpiada post-commit
         let r_delete = http_delete(net, base_url + "/pets/pet-luna", jwt_admin) |> extraer_http

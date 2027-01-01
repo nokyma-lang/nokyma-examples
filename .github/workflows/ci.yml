@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 env:
-  NOKYMA_VERSION: "v0.10.0-beta.3"
+  NOKYMA_VERSION: "v0.10.0-beta.4"
 
 jobs:
   verify-examples:
@@ -165,7 +165,7 @@ jobs:
           nokymac check mcp_a2a_polyglot/agent.nk
           nokymac test mcp_a2a_polyglot/agent.nk
           nokymac run mcp_a2a_polyglot/agent.nk
-          nokymac mcp-serve mcp_a2a_polyglot/agent.nk --http 127.0.0.1:18085 --name polyglot-agent --version 0.10.0-beta.3 &
+          nokymac mcp-serve mcp_a2a_polyglot/agent.nk --http 127.0.0.1:18085 --name polyglot-agent --version 0.10.0-beta.4 &
           SRV_PID=$!
           trap "kill $SRV_PID 2>/dev/null || true" EXIT
           sleep 1

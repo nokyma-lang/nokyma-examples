@@ -2,7 +2,7 @@
 
 <p align="center"><img src="assets/logo.jpeg" alt="Nokyma — Ejemplos Experimentales de Referencia" width="180" /></p>
 
-# Ejemplos Experimentales de Nokyma (`nokyma-examples` · `v0.10.0-beta.3` Pre-1.0)
+# Ejemplos Experimentales de Nokyma (`nokyma-examples` · `v0.10.0-beta.4` Pre-1.0)
 
 <p align="center">
   <a href="https://github.com/nokyma-lang/nokyma-examples/wiki/Inicio-ES"><strong>📖 Wiki de Ejemplos</strong></a> ·
@@ -11,10 +11,10 @@
 </p>
 
 > [!CAUTION]
-> **Estado: Experimental Pre-1.0 (`v0.10.0-beta.3` — NO apto para producción).**
+> **Estado: Experimental Pre-1.0 (`v0.10.0-beta.4` — NO apto para producción).**
 > Son **prototipos experimentales de referencia** para explorar sintaxis Nokyma, MCP `2026-07-28`, A2A `1.0`, políticas WASM y CQRS. Las Fases 61–62 cerraron todos los defectos **P0** reproducidos (`#253`, `#254`, `#257`, `#258`) y **P1-5** (`#259`), dejando **cero P0 abiertos**; aun así, **NO los despliegues en producción** hasta cerrar la salida de Puerta 1 (benchmark multi-modelo) y la auditoría externa de Puerta 2.
 >
-> *Nota de Versionado:* Nokyma usa SemVer pre-1.0 honesto (`v0.10.0-beta.3`). `Dockerfile`, `pet_shop/Dockerfile.cloudrun` y CI fijan el binario oficial `v0.10.0-beta.3` con SHA-256 verificado.
+> *Nota de Versionado:* Nokyma usa SemVer pre-1.0 honesto (`v0.10.0-beta.4`). `Dockerfile`, `pet_shop/Dockerfile.cloudrun` y CI fijan el binario oficial `v0.10.0-beta.4` con SHA-256 verificado.
 
 ## Rampa Progresiva de Aprendizaje
 

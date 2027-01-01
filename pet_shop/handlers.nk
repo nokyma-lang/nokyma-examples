@@ -22,6 +22,7 @@
 // ============================================================================
 
 import "std/auth.nk"
+import "std/http_middleware.nk"
 import "std/http_router.nk"
 import "std/observability.nk"
 import "domain.nk"
@@ -267,7 +268,7 @@ fn atender_peticion_rest(
                 reply |> http_json(200, HealthStatus {
                     ok: true,
                     service: "nokyma-petshop-cqrs",
-                    version: "0.10.0-beta.3",
+                    version: "0.10.0-beta.4",
                     stage: stage
                 })
                 registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "public")
@@ -534,7 +535,7 @@ fn atender_peticion_rest(
                 return true
             }
 
-            // 2. Lado de Lectura CQRS (MongoDB `pets_view` con filtrado en capa de consulta y error 503 controlado)
+            // 2. Lado de Lectura CQRS (con paginación acotada por cursor y filtrado por categoría/estado)
             if (metodo == "GET") and route_match("/pets", ruta) {
                 let query = route_parse_query(ruta)
                 let raw_cat = map_get_or(query, "category", "all")
@@ -545,6 +546,44 @@ fn atender_peticion_rest(
                         registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "public")
                         return true
                     }
+                }
+                let raw_st = map_get_or(query, "status", "")
+                let raw_lim = map_get_or(query, "limit", "")
+                let raw_cur = map_get_or(query, "cursor", "")
+                if raw_st.length > 0 or raw_lim.length > 0 or raw_cur.length > 0 {
+                    let st_norm = match validar_estado_filtro(raw_st) {
+                        Result::Ok(s) => s,
+                        Result::Err(_) => {
+                            responder_error_i18n(reply, fs_i18n, 400, "invalid_status", lang)
+                            registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "public")
+                            return true
+                        }
+                    }
+                    let lim = if raw_lim.length > 0 {
+                        match parse_int(raw_lim) {
+                            Result::Ok(n) => n,
+                            Result::Err(_) => -1
+                        }
+                    } else {
+                        20
+                    }
+                    if lim < 1 or lim > 100 {
+                        responder_error_i18n(reply, fs_i18n, 400, "invalid_limit", lang)
+                        registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 400, t0, clk, "public")
+                        return true
+                    }
+                    match pg_listar_catalogo_paginado(repo_cmd.pg, cat, st_norm, raw_cur, lim) {
+                        Result::Ok(page_json) => {
+                            let _ = http_respond(reply, 200, page_json)
+                            registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, 200, t0, clk, "public")
+                        },
+                        Result::Err(err) => {
+                            let st = driver_error_http_status(err)
+                            responder_error_i18n(reply, fs_i18n, st, driver_error_code(err), lang)
+                            registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, st, t0, clk, "public")
+                        }
+                    }
+                    return true
                 }
                 match vista_qry.listar_por_categoria(cat) {
                     Result::Ok(lista_json) => {
@@ -710,6 +749,60 @@ fn atender_peticion_rest(
                 }
                 reply |> http_json(200, ShutdownAck { shutdown: true })
                 return false
+            }
+
+            // 2d. Flujo de Adopción seguro ante concurrencia (`POST /pets/:id/reserve|adopt/confirm|adopt/cancel`)
+            // Compuesto con el nuevo `std/http_middleware.nk` (`mw_start |> mw_then(mw_require_jwt_hs256) |> mw_finish` + `http_send_response`).
+            if (metodo == "POST") and (route_match("/pets/:id/reserve", ruta) or route_match("/pets/:id/adopt/confirm", ruta) or route_match("/pets/:id/adopt/cancel", ruta)) {
+                let is_reserve = route_match("/pets/:id/reserve", ruta)
+                let is_confirm = route_match("/pets/:id/adopt/confirm", ruta)
+                let pat = if is_reserve {
+                    "/pets/:id/reserve"
+                } else {
+                    if is_confirm { "/pets/:id/adopt/confirm" } else { "/pets/:id/adopt/cancel" }
+                }
+                let action = if is_reserve {
+                    AdoptionAction::Reserve
+                } else {
+                    if is_confirm { AdoptionAction::Confirm } else { AdoptionAction::Cancel }
+                }
+                let params = route_params(pat, ruta)
+                let pet_id = map_get_or(params, "id", "")
+                let mw_req = http_req_new(metodo, ruta, cuerpo, token, accept_lang, trace_id)
+                let auth_user_mw = (r: HttpRequest) => mw_require_jwt_hs256(r, secreto, clk, "USER")
+                let resp = mw_start(mw_req)
+                    |> mw_then(auth_user_mw)
+                    |> mw_finish((r: HttpRequest) => {
+                        if pet_id.length == 0 {
+                            return http_resp_error(400, "missing_pet_id", "Missing pet id", r.ctx.trace_id)
+                        }
+                        let mut idem_key = ""
+                        let mut exp_ver = 0
+                        if str_trim(r.body).length > 0 {
+                            match json_parse(r.body) {
+                                JsonParseResult::JsonOk(bdoc) => {
+                                    idem_key = jdoc_str_or(bdoc, "idempotency_key", "")
+                                    exp_ver = jdoc_int_or(bdoc, "expected_version", 0)
+                                },
+                                JsonParseResult::JsonInvalid(_) => {
+                                    return http_resp_error(400, "invalid_json", "Invalid JSON body", r.ctx.trace_id)
+                                }
+                            }
+                        }
+                        let actor = if r.ctx.principal_sub.length > 0 { r.ctx.principal_sub } else { "anonymous" }
+                        return match pg_ejecutar_adopcion(repo_cmd.pg, clk, pet_id, action, actor, idem_key, exp_ver) {
+                            AdoptionCmdResult::AdoptOk(code, res) => {
+                                if auto_relay {
+                                    let _ = procesar_outbox_batch_sized(repo_cmd.pg, vista_qry.mongo, clk, batch_size)
+                                }
+                                http_resp_json(code, json_encode(res))
+                            },
+                            AdoptionCmdResult::AdoptErr(code, aerr) => http_resp_error(code, aerr.error, aerr.error, r.ctx.trace_id)
+                        }
+                    })
+                let st = http_send_response(reply, resp)
+                registrar_traza_y_metricas(traces_kv, trace_id, metodo, ruta, st, t0, clk, "USER")
+                return true
             }
 
             // 3. Autenticación JWT HS256 + RBAC (`WRITER` o `ADMIN`) para todos los comandos de escritura

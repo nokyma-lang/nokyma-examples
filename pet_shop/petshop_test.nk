@@ -154,3 +154,39 @@ test "Query-layer category filter validates allowlist and rejects invalid catego
     }
     assert(ok_all and ok_cat and bad_cat, "category filter normalizes valid values and rejects unknown ones")
 }
+
+test "Closed domain ADTs (PetCategory, PetStatus, AdoptionAction) and exhaustive adoption state machine" {
+    let valid_cat = match pet_category_parse("  DOG ") {
+        Result::Ok(c) => pet_category_str(c) == "dog",
+        Result::Err(_) => false
+    }
+    let bad_cat = match pet_category_parse("dragon") {
+        Result::Ok(_) => false,
+        Result::Err(_) => true
+    }
+    let ok_res = match adoption_next_status(PetStatus::Available, AdoptionAction::Reserve) {
+        Result::Ok(st) => pet_status_str(st) == "reserved",
+        Result::Err(_) => false
+    }
+    let ok_conf = match adoption_next_status(PetStatus::Reserved, AdoptionAction::Confirm) {
+        Result::Ok(st) => pet_status_str(st) == "adopted",
+        Result::Err(_) => false
+    }
+    let ok_canc = match adoption_next_status(PetStatus::Reserved, AdoptionAction::Cancel) {
+        Result::Ok(st) => pet_status_str(st) == "available",
+        Result::Err(_) => false
+    }
+    let bad_double_res = match adoption_next_status(PetStatus::Reserved, AdoptionAction::Reserve) {
+        Result::Ok(_) => false,
+        Result::Err(_) => true
+    }
+    let bad_direct_conf = match adoption_next_status(PetStatus::Available, AdoptionAction::Confirm) {
+        Result::Ok(_) => false,
+        Result::Err(_) => true
+    }
+    let bad_post_adopt = match adoption_next_status(PetStatus::Adopted, AdoptionAction::Cancel) {
+        Result::Ok(_) => false,
+        Result::Err(_) => true
+    }
+    assert(valid_cat and bad_cat and ok_res and ok_conf and ok_canc and bad_double_res and bad_direct_conf and bad_post_adopt, "adoption ADT state machine enforces all valid and invalid transitions")
+}
