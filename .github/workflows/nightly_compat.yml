@@ -76,3 +76,13 @@ jobs:
             nokymac check "$f"
             nokymac run "$f"
           done
+
+      - name: Verify JSON integer parity against core main
+        run: |
+          nokymac run golden_json/main.nk > /tmp/json-vm
+          nokymac build --native -o /tmp/json-native golden_json/main.nk
+          /tmp/json-native > /tmp/json-aot
+          for output in /tmp/json-vm /tmp/json-aot; do
+            grep -Fx '9007199254740993' "$output"
+            grep -Fx '1000' "$output"
+          done

@@ -8,6 +8,7 @@
 | Example | Category | Current Status | Notes |
 | :--- | :--- | :--- | :--- |
 | [`pet_shop/`](https://github.com/nokyma-lang/nokyma-examples/tree/main/pet_shop) | **Level 3 — Reference App (CQRS + MCP)** | **Updated (`v0.10.0-beta.4`)** | Flagship AI-First reference app: P0-1 root-only caps, CI `nokymac perms` gate, versioned SQL migrations (`001`+`002`), resilient outbox leases & DLQ replay, staged photo saga, recoverable `*_try` drivers, modular `mcp_tools.nk` (MCP `2026-07-28`), dedicated `<70ms` `petshop_test.nk` (`8/8`), [File-by-File Guide](PetShop-Architecture-and-File-by-File-Guide). |
+| [`golden_json/`](https://github.com/nokyma-lang/nokyma-examples/tree/main/golden_json) | Level 1 — JSON and integer cents | VM on `v0.10.0-beta.4` | IDs as strings, monetary amounts in cents. See [native caveat](https://github.com/nokyma-lang/nokyma/issues/289). |
 | [`golden_crud/`](https://github.com/nokyma-lang/nokyma-examples/tree/main/golden_crud) | Level 1 — Minimal HTTP CRUD | Updated (`v0.10.0-beta.4`) | P0-1 root-only `NetCap`; minimal starting point for syntax & `Result`/`?` |
 | [`golden_tx/`](https://github.com/nokyma-lang/nokyma-examples/tree/main/golden_tx) | Level 1 — PostgreSQL TX | Updated (`v0.10.0-beta.4`) | P0-1 root-only caps; illustrates `unique PgTx` auto-rollback & migrations |
 | [`golden_validation/`](https://github.com/nokyma-lang/nokyma-examples/tree/main/golden_validation) | Level 1 — Validation & ADTs | Prototype | Pure validation pipelines |
